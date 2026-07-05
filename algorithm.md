@@ -170,6 +170,26 @@ LangModelAssembly 對多個子語言模型進行匯整、去重、替換與增�
 - 這類候選可由 UI 以候選窗或熱鍵導覽。
 - 關聯詞語功能不使用組字區。
 
+### 注音／英文混合輸入（MixedAlphanumerical ＋ 英文詞頻）
+
+混合輸入模式（偏好 `MixedAlphanumericalEnabled`）允許免按 Shift 連續輸入中英夾雜內容。
+其判斷與資料流：
+
+- **偵測層**（`Typewriter_MixedAlphanumerical.swift`）：以注拼槽「破壞性覆寫計數」
+  啟發式偵測英文詞（如 call）、以 auto-split 把「ASCII 前綴＋注音後綴」切開（如
+  `hello你好`）。零覆寫且可組成合法注音的字母序列（如 `ai` = ㄇㄛ）**一律預設注音
+  解讀**，以維護「所有注音讀音皆可輸入」的鐵律。
+- **英文詞頻資料**（偏好 `EnglishLexiconDetectionEnabled`，預設開啟；隨套件內建
+  約 2.5 萬詞的詞頻表，權重落在原廠辭典的 (-10, 0) 區間）：啟用時英文段落以
+  **單鍵節點**入格（key＝小寫字母串、value＝大小寫如實的原文），與注音節點同存
+  於組字區直至遞交；Space 確認時以「詞節點＋空白節點」保留詞距。
+- **候選窗跨解讀互換**（`InputHandler_CrossInterpretationSwap.swift`）：游標在英文
+  節點上時，候選清單追加「注音重解讀」候選；游標在陰平單讀音節點上、且反查鍵序
+  為已知英文詞時，追加「英文原文」候選。選擇跨解讀候選時就地重斷詞並釘選。
+- **解讀偏好記憶**（`lmInterpretationPreference.swift`）：使用者手動互換某字母序列
+  的解讀後，該偏好被記住（LRU 上限 256、JSON 持久化）；同一序列的下一次輸入直接
+  以偏好解讀呈現，且優先於啟發式判斷。逐值的選字學習則沿用既有 POM 機制。
+
 ---
 
 ## 字典與語料：Source/Data 子模組

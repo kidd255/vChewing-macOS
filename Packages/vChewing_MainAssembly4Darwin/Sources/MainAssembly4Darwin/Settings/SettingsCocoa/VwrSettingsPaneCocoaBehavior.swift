@@ -98,6 +98,10 @@ extension SettingsPanesCocoa {
                 fixWidth: innerContentWidth,
                 prefUITab: .tabBehavior
               )
+              UserDef.kEnglishLexiconDetectionEnabled.renderCocoa(
+                fixWidth: innerContentWidth,
+                prefUITab: .tabBehavior
+              )
             }?.boxed()
             NSStackView.buildSection(width: innerContentWidth) {
               UserDef.kSpaceKeyBehaviorAgainstICB.renderCocoa(

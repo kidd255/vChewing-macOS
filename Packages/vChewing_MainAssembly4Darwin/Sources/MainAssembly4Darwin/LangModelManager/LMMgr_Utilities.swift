@@ -108,6 +108,17 @@ extension LMMgr {
     ).deletingLastPathComponent().appendingPathComponent(fileName)
   }
 
+  /// 「中／英解讀偏好」記憶（注音／英文混合輸入模式）的資料路徑。
+  /// 與漸退記憶模組同樣放在預設的使用者資料目錄下；簡繁模式共用同一份資料
+  /// （字母序列的解讀偏好與簡繁模式無關）。
+  /// - Returns: 資料路徑（URL）。
+  public static func interpretationPreferenceDataURL() -> URL {
+    URL(
+      fileURLWithPath: dataFolderPath(isDefaultFolder: true)
+    ).deletingLastPathComponent()
+      .appendingPathComponent("vChewing_interpretation-preference-data.json")
+  }
+
   // MARK: - 使用者片語檔案專用目錄的合規性檢查
 
   // 一次性檢查給定的目錄是否存在寫入合規性（僅用於偏好設定檢查等初步檢查場合，不做任何糾偏行為）

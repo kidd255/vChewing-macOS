@@ -236,6 +236,12 @@ extension LMAssembly {
       config.alwaysSupplyETenDOSUnigrams = prefs.enforceETenDOSCandidateSequence || prefs.useSCPCTypingMode
       config.bypassUserPhrasesData = prefs.userPhrasesDatabaseBypassed
       config.suppressFactoryUnigramsOfKanaSyllables = prefs.suppressFactoryUnigramsOfKanaSyllables
+      config.isEnglishWordsEnabled = prefs.mixedAlphanumericalEnabled
+        && prefs.englishLexiconDetectionEnabled
+      // 英文詞頻資料採懶載入：功能開啟後首次同步偏好時才載入。
+      if config.isEnglishWordsEnabled, !Self.isEnglishWordsDataLoaded {
+        Self.loadEnglishWordsData()
+      }
     }
 
     /// 清除 InputToken HashMap。
