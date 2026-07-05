@@ -10,6 +10,11 @@ import Foundation
 import Homa
 import SwiftExtension
 
+// MARK: - _LMABundleFinder
+
+/// 供 `Bundle(for:)` 解析本模組所在位置的錨定類別。
+private class _LMABundleFinder {}
+
 // MARK: - 英文詞頻資料（注音／英文混合輸入模式所需）
 
 /// 英文詞頻資料以 LMCoreEX 承載，資料為套件內建資源（EnglishWordFrequencies.txt）。
@@ -22,11 +27,14 @@ extension LMAssembly.LMInstantiator {
   public static var isEnglishWordsDataLoaded: Bool { lmEnglishWords.isLoaded }
 
   /// 載入套件內建的英文詞頻資料。
+  ///
+  /// 資源查找失敗時僅記錄日誌並停用功能，絕不中斷程序（本模組執行於輸入法
+  /// 常駐程序內）。每個程序生命週期內僅嘗試載入一次，避免每次 syncPrefs 重試。
   public static func loadEnglishWordsData() {
-    guard let url = Bundle.module.url(
-      forResource: "EnglishWordFrequencies", withExtension: "txt"
-    ) else {
-      vCLMLog("lmEnglishWords: Bundled resource not found.")
+    guard !hasAttemptedEnglishWordsDataLoading else { return }
+    hasAttemptedEnglishWordsDataLoading = true
+    guard let url = englishWordsResourceURL() else {
+      vCLMLog("lmEnglishWords: Bundled resource not found. Feature disabled.")
       return
     }
     if !Self.asyncLoadingUserData {
@@ -54,6 +62,7 @@ extension LMAssembly.LMInstantiator {
   public static func disconnectEnglishWordsData() {
     lmEnglishWords.clear()
     runtimeEnglishWordKeyRegistry.removeAll()
+    hasAttemptedEnglishWordsDataLoading = false
   }
 
   /// 在英文詞頻模組的暫存區註冊執行期英文 gram（大小寫如實的原文與常見變體）。
@@ -114,8 +123,42 @@ extension LMAssembly.LMInstantiator {
 
   // MARK: Internal
 
+  /// 是否已嘗試載入英文詞頻資料（無論成敗，每個程序生命週期僅嘗試一次）。
+  static var hasAttemptedEnglishWordsDataLoading = false
+
   /// 執行期英文 gram 的 key 登記簿（先進先出修剪用）。
   static var runtimeEnglishWordKeyRegistry: [String] = []
+
+  /// 解析英文詞頻資源檔的所在位置。
+  ///
+  /// 不使用 SwiftPM 自動生成的 `Bundle.module`：該 accessor 只查
+  /// `Bundle.main.bundleURL`（.app 根目錄），無法在簽章的 macOS App 內
+  /// （資源位於 `Contents/Resources/`）找到資源、且失敗時會直接 fatalError。
+  /// 此處比照 `MainAssembly4Darwin` 的 `Bundle.currentSPM` 模式逐一嘗試
+  /// 候選位置，涵蓋 .app 執行、SPM 建置目錄與單元測試等情境。
+  static func englishWordsResourceURL() -> URL? {
+    let bundleName = "LangModelAssembly_LangModelAssembly"
+    let candidates: [URL?] = [
+      // .app → Contents/Resources/（標準 macOS bundle 資源位置）。
+      Bundle.main.resourceURL,
+      // Framework 內嵌情境。
+      Bundle(for: _LMABundleFinder.self).resourceURL,
+      // SPM 建置目錄／命令列工具。
+      Bundle.main.bundleURL,
+      Bundle(for: _LMABundleFinder.self).bundleURL,
+      // 單元測試：資源 bundle 位於 .xctest bundle 的上一層（.build/<cfg>/）。
+      Bundle.main.bundleURL.deletingLastPathComponent(),
+      Bundle(for: _LMABundleFinder.self).bundleURL.deletingLastPathComponent(),
+    ]
+    for candidate in candidates {
+      guard let bundleURL = candidate?.appendingPathComponent(bundleName + ".bundle"),
+            let bundle = Bundle(url: bundleURL),
+            let resourceURL = bundle.url(forResource: "EnglishWordFrequencies", withExtension: "txt")
+      else { continue }
+      return resourceURL
+    }
+    return nil
+  }
 
   /// 執行期英文資料世代計數器：每次註冊執行期 gram 時遞增，
   /// 供 `unigramsFor` 的 LRU 快取 fingerprint 使用（跨 LMI 副本失效）。
