@@ -61,6 +61,11 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         fullInput: handler.mixedAlphanumericalBuffer,
         minimumOverwriteCount: 1
       )
+      // 英文詞頻表輔助判斷：零覆寫、可組成合法注音的英文詞（如 ai）
+      // 無法被破壞性覆寫啟發式偵測到，須以詞頻比較決定。
+      let lexiconPrefersASCIIOnSpace = lexiconPrefersASCIIWordOnSpace(
+        fullInput: handler.mixedAlphanumericalBuffer
+      )
       // shouldPreferASCIIWordPath 會阻斷 auto-split，以防止 tod / film 等英文詞被誤拆為注音。
       // 但該啟發式也會誤傷 mixed 輸入（如 aiq / aijo6）。
       // 若前兩個字元本身即可組成佔用 >= 2 個注拼槽且詞庫有命中的讀音，
@@ -117,7 +122,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       }()
       // 優先嘗試 BPMF 全匹配：當 buffer 可視為單一注音時，
       // 避免 auto-split 將音節撕裂。若 BPMF 失敗，仍回退到 auto-split。
-      if !shouldPreferASCIIWordOnSpace, bufferIsSingleSyllablePhonetic {
+      if !shouldPreferASCIIWordOnSpace, !lexiconPrefersASCIIOnSpace, bufferIsSingleSyllablePhonetic {
         let originalMixedBuffer = handler.mixedAlphanumericalBuffer
         var typewriter = BPMFFullMatchTypewriter(handler)
         typewriter.isToneOverrideEnabled = { false }
@@ -171,7 +176,8 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
           return true
         }
       }
-      if !handler.composer.isEmpty, !shouldPreferASCIIWordOnSpace, !twoCharPrefixIsPhonetic {
+      if !handler.composer.isEmpty, !shouldPreferASCIIWordOnSpace, !lexiconPrefersASCIIOnSpace,
+         !twoCharPrefixIsPhonetic {
         let originalMixedBuffer = handler.mixedAlphanumericalBuffer
         var typewriter = BPMFFullMatchTypewriter(handler)
         typewriter.isToneOverrideEnabled = { false }
@@ -193,9 +199,11 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         }
         return handled
       }
-      // composer 為空時：commit 已組字的中文（若有）+ ASCII buffer + 空白
+      // composer 為空、或詞頻判斷偏向英文時：
+      // commit 已組字的中文（若有）+ ASCII buffer + 空白。
       let chineseText = handler.committableDisplayText(sansReading: true)
       let asciiText = handler.mixedAlphanumericalBuffer + " "
+      handler.composer.clear()
       handler.mixedAlphanumericalBuffer.removeAll()
       session.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
       return true
@@ -771,6 +779,33 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
 
   private func isWordLikeASCIIPrefix(_ text: String) -> Bool {
     text.range(of: "^[A-Za-z]{3,}[A-Za-z0-9]*$", options: .regularExpression) != nil
+  }
+
+  /// 英文詞頻分數與中文候選分數比較時施加的偏置。
+  /// 正值偏向英文：混輸模式的使用者打出「恰好是常見英文詞」的字母序列時，
+  /// 多半意在輸入該英文詞；誤判可透過候選窗與選字學習修正。
+  private var englishLexiconScoreBias: Double { 1.5 }
+
+  /// 英文詞頻表輔助判斷（Space 確認時）：
+  /// 當 buffer 為純字母、可查得英文詞頻，且其分數（加偏置）勝過
+  /// 「整段視為單一注音（陰平確認）」的最佳中文候選分數時，偏向 ASCII 路徑。
+  /// 詞頻資料未載入或 `isEnglishWordsEnabled` 未啟用時，
+  /// `scoreOfEnglishWord` 一律回傳 nil，本函式即回傳 false（維持既有行為）。
+  private func lexiconPrefersASCIIWordOnSpace(fullInput: String) -> Bool {
+    guard fullInput.count >= 2,
+          fullInput.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil
+    else { return false }
+    guard let englishScore = handler.currentLM.scoreOfEnglishWord(fullInput) else { return false }
+    var trialComposer = handler.composer
+    trialComposer.clear()
+    trialComposer.phonabetCombinationCorrectionEnabled = false
+    trialComposer.receiveSequence(fullInput, isRomaji: false)
+    guard trialComposer.isPronounceable,
+          let readingKey = trialComposer.phonabetKeyForQuery(pronounceableOnly: true),
+          let chineseBestScore = handler.currentLM.unigramsFor(keyArray: [readingKey])
+          .map(\.probability).max()
+    else { return true } // 查無合法中文解讀 → 英文詞直接勝出。
+    return englishScore + englishLexiconScoreBias > chineseBestScore
   }
 
   private func shouldPreferASCIIWordPath(fullInput: String, minimumOverwriteCount: Int = 2) -> Bool {

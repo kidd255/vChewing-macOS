@@ -1302,7 +1302,92 @@ extension InputHandlerTests {
     #expect(testHandler.assembler.actualKeys.last == "ㄇㄛ", "Reading should be ㄇㄛ")
   }
 
+  // MARK: - Group E — English Lexicon-Assisted Detection (IH440+)
+
+  /// 英文詞頻表輔助判斷：零覆寫、可組成合法注音的英文詞（如 ai），
+  /// 在啟用英文詞頻資料時，Space 應遞交 ASCII 原文而非陰平注音漢字。
+  @Test
+  func test_IH440_MixedEnglishLexicon_ZeroOverwriteWordPrefersASCIIOnSpace() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ")
+
+    #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
+    #expect(testSession.recentCommissions.joined() == "ai ")
+  }
+
+  /// 英文詞頻旗標關閉時，行為必須與既有版本一致：
+  /// 「ai 」仍走注音路徑（ㄇㄛ 陰平），不得遞交 ASCII 原文。
+  @Test
+  func test_IH441_MixedEnglishLexicon_FlagOffPreservesPhoneticPath() throws {
+    let (testHandler, testSession) = try prepareMixedModeHandler()
+    loadEnglishWordsDataSynchronously()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ")
+
+    #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
+    #expect(!testSession.recentCommissions.joined().contains("ai"))
+  }
+
+  /// 詞頻表查無此詞的零覆寫序列（如 ru = ㄐㄧ）不受影響，仍走注音路徑。
+  @Test
+  func test_IH442_MixedEnglishLexicon_NonWordStaysPhonetic() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ru ")
+
+    #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
+    #expect(!testSession.recentCommissions.joined().contains("ru"))
+  }
+
+  /// 啟用英文詞頻資料後，既有 auto-split 行為（ASCII 前綴＋注音後綴）不得回歸。
+  @Test
+  func test_IH443_MixedEnglishLexicon_AutoSplitStillWorks() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("aijo6")
+
+    #expect(testSession.recentCommissions.joined().contains("ai"))
+    #expect(testHandler.assembler.length == 1)
+    #expect(testHandler.assembler.actualKeys.last == "ㄨㄟˊ")
+  }
+
   // MARK: - Fileprivate Helpers.
+
+  /// 同步載入英文詞頻資料（套件內建資源），供測試使用。
+  fileprivate func loadEnglishWordsDataSynchronously() {
+    let originalAsyncLoading = LMAssembly.LMInstantiator.asyncLoadingUserData
+    LMAssembly.LMInstantiator.asyncLoadingUserData = false
+    defer { LMAssembly.LMInstantiator.asyncLoadingUserData = originalAsyncLoading }
+    LMAssembly.LMInstantiator.loadEnglishWordsData()
+  }
+
+  /// 準備啟用了英文詞頻資料的混輸測試環境。
+  fileprivate func prepareEnglishLexiconMixedHandler() throws
+    -> (handler: MockInputHandler, session: MockSession) {
+    let prepared = try prepareMixedModeHandler()
+    loadEnglishWordsDataSynchronously()
+    prepared.handler.currentLM.setOptions { config in
+      config.isEnglishWordsEnabled = true
+    }
+    return prepared
+  }
 
   fileprivate func prepareMixedModeHandler() throws -> (handler: MockInputHandler, session: MockSession) {
     guard let testHandler, let testSession else {
