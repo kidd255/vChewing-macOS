@@ -200,6 +200,20 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         return handled
       }
       // composer 為空、或詞頻判斷偏向英文時：
+      // 優先讓英文段落以「詞節點＋空白節點」入格（留在組字區、Enter 才送出），
+      // 使後續的候選窗修正與選字學習可以作用於該段落。
+      if handler.insertEnglishSegmentIntoAssembler(
+        handler.mixedAlphanumericalBuffer, appendSpaceNode: true
+      ) {
+        handler.composer.clear()
+        handler.mixedAlphanumericalBuffer.removeAll()
+        let textToCommit = handler.commitOverflownComposition
+        var inputting = handler.generateStateOfInputting()
+        inputting.textToCommit = textToCommit
+        session.switchState(inputting)
+        return true
+      }
+      // 回退路徑（英文詞頻功能未啟用、或段落不符合英文 key 正規形式）：
       // commit 已組字的中文（若有）+ ASCII buffer + 空白。
       let chineseText = handler.committableDisplayText(sansReading: true)
       let asciiText = handler.mixedAlphanumericalBuffer + " "
@@ -748,6 +762,29 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     session: Session
   )
     -> Bool {
+    let prefixText = selectedCandidate.prefixText
+
+    // 英文節點入格路徑：ASCII 前綴與注音後綴同存於組字區、
+    // 已組字的中文也毋須先行遞交，全句直至使用者遞交。
+    if !inputInvalid, handler.insertEnglishSegmentIntoAssembler(prefixText) {
+      guard (try? handler.assembler.insertKey(selectedCandidate.readingKey)) != nil else {
+        errorCallback("3CF278C9-D: 得檢查對應的語言模組的 hasUnigramsFor() 是否有誤判之情形。")
+        return true
+      }
+      let overflowText = handler.commitOverflownComposition
+      handler.retrievePOMSuggestions(apply: true)
+      handler.composer.clear()
+      handler.mixedAlphanumericalBuffer.removeAll()
+
+      var inputting = handler.generateStateOfInputting()
+      inputting.textToCommit = overflowText
+      session.switchState(inputting)
+      handler.handleTypewriterSCPCTasks()
+      return true
+    }
+
+    // 回退路徑（英文詞頻功能未啟用、或前綴不符合英文 key 正規形式）：
+    // 先遞交已組字的中文與 ASCII 前綴，再插入注音後綴。
     let priorChineseText = handler.committableDisplayText(sansReading: true)
     let priorChineseKeyCount = handler.assembler.length
 
@@ -764,7 +801,6 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       return true
     }
 
-    let prefixText = selectedCandidate.prefixText
     let overflowText = handler.commitOverflownComposition
     handler.retrievePOMSuggestions(apply: true)
     handler.composer.clear()

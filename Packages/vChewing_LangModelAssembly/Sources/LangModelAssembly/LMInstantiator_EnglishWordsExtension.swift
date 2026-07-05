@@ -53,6 +53,45 @@ extension LMAssembly.LMInstantiator {
   /// 將英文詞頻資料自記憶體卸除（主要供單元測試使用）。
   public static func disconnectEnglishWordsData() {
     lmEnglishWords.clear()
+    runtimeEnglishWordKeyRegistry.removeAll()
+  }
+
+  /// 在英文詞頻模組的暫存區註冊執行期英文 gram（大小寫如實的原文與常見變體）。
+  /// 供 Typewriter 層在「英文段落入格」前呼叫，以滿足 Homa 組字器的在庫檢查、
+  /// 並讓候選窗取得大小寫變體。暫存區以先進先出方式修剪（上限 64 個 key）。
+  /// - Returns: 是否註冊成功（詞頻功能未啟用、磁帶模式、或 key 不符合
+  ///   英文 key 正規形式時失敗，呼叫端應回退既有處理路徑）。
+  @discardableResult
+  public func registerRuntimeEnglishWordGrams(for asTypedWord: String) -> Bool {
+    guard config.isEnglishWordsEnabled, !config.isCassetteEnabled else { return false }
+    let key = asTypedWord.lowercased()
+    guard Self.isEligibleEnglishWordKey(key) else { return false }
+    let baseScore = scoreOfEnglishWord(key) ?? -6.0
+    var variants: [String] = [asTypedWord]
+    let capitalized = key.prefix(1).uppercased() + key.dropFirst()
+    [key, capitalized, key.uppercased()].forEach { variant in
+      guard !variants.contains(variant) else { return }
+      variants.append(variant)
+    }
+    // 首位（大小寫如實的原文）權重最高，其餘變體依序遞減。
+    let grams = variants.enumerated().map { theIndex, variant in
+      Homa.Gram(
+        keyArray: [key],
+        value: variant,
+        score: baseScore + (theIndex == 0 ? 0.000_1 : -0.000_1 * Double(theIndex))
+      )
+    }
+    Self.lmEnglishWords.temporaryMap[key] = grams
+    if !Self.runtimeEnglishWordKeyRegistry.contains(key) {
+      Self.runtimeEnglishWordKeyRegistry.append(key)
+      while Self.runtimeEnglishWordKeyRegistry.count > 64 {
+        let evictedKey = Self.runtimeEnglishWordKeyRegistry.removeFirst()
+        Self.lmEnglishWords.temporaryMap.removeValue(forKey: evictedKey)
+      }
+    }
+    // 執行期資料變更會使所有 LMI 副本的 LRU 快取失效（透過世代計數器）。
+    Self.mtxRuntimeEnglishGeneration.value &+= 1
+    return true
   }
 
   /// 檢查給定的單詞（大小寫不敏感）是否為詞頻資料內的已知英文詞。
@@ -74,6 +113,13 @@ extension LMAssembly.LMInstantiator {
   }
 
   // MARK: Internal
+
+  /// 執行期英文 gram 的 key 登記簿（先進先出修剪用）。
+  static var runtimeEnglishWordKeyRegistry: [String] = []
+
+  /// 執行期英文資料世代計數器：每次註冊執行期 gram 時遞增，
+  /// 供 `unigramsFor` 的 LRU 快取 fingerprint 使用（跨 LMI 副本失效）。
+  nonisolated static let mtxRuntimeEnglishGeneration: NSMutex<Int> = .init(0)
 
   /// 英文 key 的正規形式檢查：非空、全小寫 ASCII 字母。
   /// 這保證英文 key 與注音讀音、`_` 開頭的特殊 key 的命名空間天然互斥。

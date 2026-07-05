@@ -559,6 +559,24 @@ extension InputHandlerProtocol {
       return true
     }
 
+    // 混輸模式下，游標前若是英文節點，BackSpace 應將該節點重開為緩衝、
+    // 去尾一字母（等效逐字母刪除），而非整詞消失。
+    if currentTypingMethod == .vChewingFactory, prefs.mixedAlphanumericalEnabled,
+       input.commonKeyModifierFlags.isEmpty,
+       mixedAlphanumericalBuffer.isEmpty, isComposerOrCalligrapherEmpty,
+       let englishSegment = englishSegmentEndingAtCursor() {
+      // 此處刻意使用 Assembler 的 API（assembler.dropKey）以避免呼叫
+      // InputHandler 的 dropKey 中所包含的 KeyDropContext 回補邏輯。
+      try? assembler.dropKey(direction: .rear)
+      mixedAlphanumericalBuffer = englishSegment.dropLast().description
+      syncComposerWithMixedAlphanumericalBuffer()
+      switch isConsideredEmptyForNow {
+      case false: session.switchState(generateStateOfInputting())
+      case true: session.switchState(State.ofAbortion())
+      }
+      return true
+    }
+
     if currentTypingMethod == .codePoint {
       if !strCodePointBuffer.isEmpty {
         func refreshState() {

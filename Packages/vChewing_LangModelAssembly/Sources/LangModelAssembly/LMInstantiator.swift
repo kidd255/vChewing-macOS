@@ -653,6 +653,7 @@ extension LMAssembly {
       var hasher = Hasher()
       hasher.combine(config)
       hasher.combine(Self.mtxFactoryGeneration.value)
+      hasher.combine(Self.mtxRuntimeEnglishGeneration.value)
       let fingerprint = hasher.finalize()
       if fingerprint != unigramCacheFingerprint {
         unigramLRUCache.removeAll(keepingCapacity: true)
@@ -1037,6 +1038,7 @@ extension LMAssembly {
       var hasher = Hasher()
       hasher.combine(config)
       hasher.combine(Self.mtxFactoryGeneration.value)
+      hasher.combine(Self.mtxRuntimeEnglishGeneration.value)
       let fingerprint = hasher.finalize()
       if fingerprint != unigramCacheFingerprint {
         unigramLRUCache.removeAll(keepingCapacity: true)

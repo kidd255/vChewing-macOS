@@ -1305,7 +1305,8 @@ extension InputHandlerTests {
   // MARK: - Group E — English Lexicon-Assisted Detection (IH440+)
 
   /// 英文詞頻表輔助判斷：零覆寫、可組成合法注音的英文詞（如 ai），
-  /// 在啟用英文詞頻資料時，Space 應遞交 ASCII 原文而非陰平注音漢字。
+  /// 在啟用英文詞頻資料時，Space 應以「英文節點＋空白節點」入格
+  /// （留在組字區、Enter 才送出），而非陰平注音漢字、也非直接遞交。
   @Test
   func test_IH440_MixedEnglishLexicon_ZeroOverwriteWordPrefersASCIIOnSpace() throws {
     let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
@@ -1317,7 +1318,89 @@ extension InputHandlerTests {
     typeSentence("ai ")
 
     #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "ai ")
+
+    #expect(testHandler.triageInput(event: KBEvent.KeyEventData.dataEnterReturn.asEvent))
     #expect(testSession.recentCommissions.joined() == "ai ")
+    #expect(testHandler.assembler.length == 0)
+  }
+
+  /// 連續混打（免空白鍵）：auto-split 的 ASCII 前綴應以英文節點入格，
+  /// 與注音後綴同存於組字區，Enter 一次送出全句。
+  @Test
+  func test_IH450_MixedEnglishLexicon_AutoSplitPrefixEntersGrid() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄨㄟˊ 為 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("aijo6")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["ai", "ㄨㄟˊ"])
+
+    #expect(testHandler.triageInput(event: KBEvent.KeyEventData.dataEnterReturn.asEvent))
+    #expect(testSession.recentCommissions.joined() == "ai為")
+    #expect(testHandler.assembler.length == 0)
+  }
+
+  /// 英文詞連打（如 ai ai）：空白節點使詞距得以保留。
+  @Test
+  func test_IH451_MixedEnglishLexicon_ConsecutiveEnglishWordsKeepSpacing() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ai ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["ai", " ", "ai", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "ai ai ")
+  }
+
+  /// BackSpace 於英文節點上應「重開緩衝、逐字母回退」，而非整詞消失。
+  @Test
+  func test_IH452_MixedEnglishLexicon_BackSpaceReopensEnglishNode() throws {
+    let (testHandler, _) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+
+    let bkspEvent = KBEvent.KeyEventData(chars: "", keyCode: KeyCode.kBackSpace.rawValue).asEvent
+    // 第一次 BackSpace：刪除空白節點。
+    #expect(testHandler.triageInput(event: bkspEvent))
+    #expect(testHandler.assembler.actualKeys == ["ai"])
+    // 第二次 BackSpace：英文節點重開為緩衝、去尾一字母。
+    #expect(testHandler.triageInput(event: bkspEvent))
+    #expect(testHandler.assembler.length == 0)
+    #expect(testHandler.mixedAlphanumericalBuffer == "a")
+  }
+
+  /// 大小寫如實保留：This 應以原樣入格。
+  @Test
+  func test_IH453_MixedEnglishLexicon_AsTypedCasePreserved() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("This ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["this", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "This ")
   }
 
   /// 英文詞頻旗標關閉時，行為必須與既有版本一致：
@@ -1350,22 +1433,6 @@ extension InputHandlerTests {
 
     #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
     #expect(!testSession.recentCommissions.joined().contains("ru"))
-  }
-
-  /// 啟用英文詞頻資料後，既有 auto-split 行為（ASCII 前綴＋注音後綴）不得回歸。
-  @Test
-  func test_IH443_MixedEnglishLexicon_AutoSplitStillWorks() throws {
-    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
-    defer {
-      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
-      testHandler.clear()
-    }
-
-    typeSentence("aijo6")
-
-    #expect(testSession.recentCommissions.joined().contains("ai"))
-    #expect(testHandler.assembler.length == 1)
-    #expect(testHandler.assembler.actualKeys.last == "ㄨㄟˊ")
   }
 
   // MARK: - Fileprivate Helpers.

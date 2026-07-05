@@ -440,6 +440,47 @@ extension InputHandlerProtocol {
     composer = rebuiltComposer
   }
 
+  /// 將英文段落以單鍵節點插入組字器（注音／英文混合輸入模式）。
+  ///
+  /// key 為段落的全小寫形式、value 為大小寫如實的原文（由執行期 gram 提供、
+  /// 權重領先於詞頻表變體）。段落與其他注音節點同存於組字區，直至使用者遞交。
+  /// - Parameters:
+  ///   - segment: 英文段落（大小寫如實）。
+  ///   - appendSpaceNode: 是否在英文節點之後追加一個空白節點（Space 確認時使用，
+  ///     以保留英文詞距）。
+  /// - Returns: 插入成功與否。失敗時（詞頻功能未啟用、段落不符合英文 key
+  ///   正規形式、或組字器拒收）呼叫端應回退既有的直接遞交路徑。
+  @discardableResult
+  func insertEnglishSegmentIntoAssembler(_ segment: String, appendSpaceNode: Bool = false) -> Bool {
+    guard prefs.mixedAlphanumericalEnabled else { return false }
+    guard currentLM.registerRuntimeEnglishWordGrams(for: segment) else { return false }
+    guard (try? assembler.insertKey(segment.lowercased())) != nil else { return false }
+    if appendSpaceNode {
+      // 空白節點插入失敗（理論上不會發生）不影響英文節點本身。
+      try? assembler.insertKey(" ")
+    }
+    retrievePOMSuggestions(apply: true)
+    return true
+  }
+
+  /// 檢查「結尾恰好落在游標位置」的節點是否為英文節點（單鍵、全小寫字母 key），
+  /// 是的話回傳其 value（大小寫如實的原文）。供 BackSpace 的「英文節點重開緩衝」使用。
+  func englishSegmentEndingAtCursor() -> String? {
+    let cursor = assembler.cursor
+    guard cursor > 0 else { return nil }
+    var position = 0
+    for gramInPath in assembler.assembledSentence {
+      let nextPosition = position + gramInPath.keyArray.count
+      defer { position = nextPosition }
+      guard nextPosition >= cursor else { continue }
+      guard nextPosition == cursor else { return nil }
+      guard gramInPath.keyArray.count == 1, let key = gramInPath.keyArray.first else { return nil }
+      guard key.range(of: "^[a-z]+$", options: .regularExpression) != nil else { return nil }
+      return gramInPath.value
+    }
+    return nil
+  }
+
   /// 就地增刪詞之後，需要就地更新游標上下文單元圖資料。
   public func updateUnigramData() -> Bool {
     (try? assembler.assignNodes(updateExisting: true)) != nil

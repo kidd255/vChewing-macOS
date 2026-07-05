@@ -103,6 +103,45 @@ struct LMEnglishWordsTests {
     #expect(!instance.hasUnigramsForFast(keyArray: ["call", "ㄋㄧˇ"]))
   }
 
+  @Test
+  func testEnglishWords_RuntimeGramRegistration() throws {
+    try loadEnglishWordsDataSynchronously()
+    defer { LMAssembly.LMInstantiator.disconnectEnglishWordsData() }
+    let instance = LMAssembly.LMInstantiator().setOptions { config in
+      config.isEnglishWordsEnabled = true
+    }
+    // 大小寫如實的原文必須權重領先、且詞頻表外的字串也可註冊。
+    #expect(instance.registerRuntimeEnglishWordGrams(for: "Claude"))
+    let grams = instance.unigramsFor(keyArray: ["claude"])
+    #expect(grams.first?.current == "Claude")
+    #expect(grams.map(\.current).contains("CLAUDE"))
+    #expect(instance.hasUnigramsForFast(keyArray: ["claude"]))
+    // 不符合英文 key 正規形式者必須拒絕。
+    #expect(!instance.registerRuntimeEnglishWordGrams(for: "abc123"))
+    #expect(!instance.registerRuntimeEnglishWordGrams(for: ""))
+    // 旗標關閉時必須拒絕。
+    let disabledInstance = LMAssembly.LMInstantiator()
+    #expect(!disabledInstance.registerRuntimeEnglishWordGrams(for: "hello"))
+  }
+
+  @Test
+  func testEnglishWords_RuntimeGramRegistryEviction() throws {
+    try loadEnglishWordsDataSynchronously()
+    defer { LMAssembly.LMInstantiator.disconnectEnglishWordsData() }
+    let instance = LMAssembly.LMInstantiator().setOptions { config in
+      config.isEnglishWordsEnabled = true
+    }
+    // 超出登記簿上限（64）時，最舊的執行期 gram 必須被修剪。
+    (0 ..< 70).forEach { theIndex in
+      let word = "zz" + String(repeating: "q", count: theIndex + 1)
+      #expect(instance.registerRuntimeEnglishWordGrams(for: word))
+    }
+    #expect(LMAssembly.LMInstantiator.runtimeEnglishWordKeyRegistry.count == 64)
+    #expect(!instance.hasUnigramsForFast(keyArray: ["zzq"])) // 已被修剪。
+    let newestWord = "zz" + String(repeating: "q", count: 70)
+    #expect(instance.hasUnigramsForFast(keyArray: [newestWord]))
+  }
+
   // MARK: Private
 
   /// 同步載入英文詞頻資料，供測試使用。
