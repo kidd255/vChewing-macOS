@@ -62,6 +62,9 @@ extension LMAssembly {
       /// - 「倚天傳統注音鍵盤佈局」是電腦鍵盤上的按鍵與注音符號的映射。「倚天26」也是這種映射。這些都是與 Tekkon Composer 有關的內容。
       public var alwaysSupplyETenDOSUnigrams = true
 
+      /// 是否啟用英文詞頻資料（注音／英文混合輸入模式所需）。
+      public var isEnglishWordsEnabled = false
+
       public var partialMatchEnabled = false
       public var filterNonCNSReadings = false
       public var filterFactoryKanjisOfNonCurrentInputMode = false
@@ -567,6 +570,10 @@ extension LMAssembly {
         }
       }
 
+      // MARK: 英文詞頻資料快速檢查（注音／英文混合輸入模式）
+
+      if hasEnglishWordUnigramsFor(keyArray: keyArray) { return true }
+
       // MARK: User data / cassette 檢查
 
       if !config.bypassUserPhrasesData {
@@ -726,6 +733,9 @@ extension LMAssembly {
         }
       }
 
+      // 英文詞頻資料（注音／英文混合輸入模式）。
+      rawAllUnigrams += supplyEnglishWordUnigrams(keyArray: flatKeyArray)
+
       if !config.bypassUserPhrasesData, config.isSymbolEnabled {
         rawAllUnigrams += lmUserSymbols.unigramsFor(key: keyChain, keyArray: flatKeyArray)
         if !config.isCassetteEnabled {
@@ -873,6 +883,13 @@ extension LMAssembly {
     // 磁帶資料模組。「currentCassette」對外唯讀，僅用來讀取磁帶本身的中繼資料（Metadata）。
     static var lmCassette = LMCassette()
     static var lmPlainBopomofo = LMPlainBopomofo()
+    // 英文詞頻資料模組（注音／英文混合輸入模式所需），資料為套件內建資源。
+    static var lmEnglishWords = LMCoreEX(
+      reverse: false,
+      consolidate: false,
+      defaultScore: { _ in -8.0 },
+      forceDefaultScore: false
+    )
 
     /// 原廠辭典世代計數器：每次原廠辭典被重新載入或解除安裝時遞增。
     /// 供 `unigramsFor` 的 LRU cache fingerprint 使用，確保切換原廠辭典後舊快取自動失效。

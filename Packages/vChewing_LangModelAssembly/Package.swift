@@ -45,6 +45,9 @@ let package = Package(
         .product(name: "Shared", package: "vChewing_Shared"),
         .product(name: "SwiftExtension", package: "vChewing_SwiftExtension"),
       ],
+      resources: [
+        .process("Resources"),
+      ],
       swiftSettings: [
         .defaultIsolation(MainActor.self), // set Default Actor Isolation
       ]
