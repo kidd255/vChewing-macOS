@@ -160,11 +160,25 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         let ucCount = buffer.unicodeScalars.filter { "A" ... "Z" ~= $0 }.count
         return hasLower && ucCount >= 2
       }()
+      // 整個 buffer 即為已知英文詞（詞頻表、使用者片語、或執行期已註冊）時，
+      // Space 確認應整詞入格，不得被 auto-split 撕裂：
+      // 注音文的單符詞條（如 ㄍ→ㄍ）會讓「尾字母＋空白（陰平）」被誤認為
+      // 合法注音後綴（例：iphone -> iphon + ㄍ）。
+      let wholeBufferIsKnownEnglishWord: Bool = {
+        guard rememberedInterpretation != false else { return false }
+        let buffer = handler.mixedAlphanumericalBuffer
+        guard buffer.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil else {
+          return false
+        }
+        if handler.currentLM.scoreOfEnglishWord(buffer) != nil { return true }
+        return handler.currentLM.hasUnigramsForFast(keyArray: [buffer.lowercased()])
+      }()
       // 當 buffer 較長（>= 5 字元）時，即使 shouldPreferASCIIWordOnSpace 為 true
       // 也嘗試 auto-split，以支援 hello你好 等長 ASCII prefix 的混輸情境。
-      if !shouldPreferASCIIWordOnSpace || twoCharPrefixIsPhonetic
-        || handler.mixedAlphanumericalBuffer.count >= 5
-        || bufferHasMultipleUppercaseAndLowercase {
+      if !wholeBufferIsKnownEnglishWord,
+         !shouldPreferASCIIWordOnSpace || twoCharPrefixIsPhonetic
+         || handler.mixedAlphanumericalBuffer.count >= 5
+         || bufferHasMultipleUppercaseAndLowercase {
         // 先嘗試無 word-like 限制的 auto-split（fallback），以正確保留常見雙字母前綴（如 ai）。
         // 若 fallback 失敗，再嘗試 word-like 限制，以支援 hello你好 類型混輸。
         if tryAutoSplitASCIIAndPhoneticSuffix(

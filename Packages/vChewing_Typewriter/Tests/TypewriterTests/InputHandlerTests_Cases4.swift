@@ -1632,6 +1632,51 @@ extension InputHandlerTests {
     #expect(testHandler.generateStateOfInputting().displayedText == "摸")
   }
 
+  // MARK: - Group H — Whole-Word Protection on Space (IH480+)
+
+  /// 整個 buffer 是已知英文詞（此處為使用者片語詞條）時，Space 確認不得被
+  /// auto-split 撕裂（如 iphone -> iphon + ㄍ，肇因於注音文單符詞條
+  /// 讓「尾字母＋空白（陰平）」被誤認為合法注音後綴）。
+  @Test
+  func test_IH480_MixedEnglishLexicon_KnownWholeWordNotTornBySpaceAutoSplit() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    // 模擬原廠注音文的單符詞條（ㄍ→ㄍ），這是實機上讓 auto-split 誤判的元凶。
+    let cleanup = injectTemporaryGrams(testHandler, "ㄍ ㄍ -1")
+    testHandler.currentLM.lmUserPhrases.replaceData(textData: "iPhone iphone -3.0\n")
+    defer {
+      cleanup()
+      testHandler.currentLM.lmUserPhrases.clear()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("iphone ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["iphone", " "])
+    // 候選窗（游標在英文節點上）應可見使用者片語的自訂形。
+    testHandler.assembler.cursor = 1
+    let candidates = testHandler.generateArrayOfCandidates()
+    #expect(candidates.contains { $0.value == "iPhone" })
+  }
+
+  /// 整段 buffer 不是英文詞時（英文詞＋注音混打），Space 確認仍應正常切分。
+  @Test
+  func test_IH481_MixedEnglishLexicon_MixedBufferStillSplitsOnSpace() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄨㄛ 我 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("helloji ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["hello", "\u{3128}\u{311B}"])
+  }
+
   // MARK: - Fileprivate Helpers.
 
   /// 同步載入英文詞頻資料（套件內建資源），供測試使用。
