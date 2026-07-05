@@ -96,6 +96,13 @@ extension LMAssembly.LMInstantiator {
     scoreOfEnglishWord(word) != nil
   }
 
+  /// 檢查給定讀音是否為「真實的國語音節」：ㄅ半資料對該讀音的候選
+  /// 必須包含讀音自身以外的值（漢字）。注音文的單符條目（如 ㄍ→ㄍ）
+  /// 只有自身值，不算真實音節。供混合輸入的推測性切分把關使用。
+  public func isRealSyllableReading(_ reading: String) -> Bool {
+    Self.lmPlainBopomofo.valuesFor(key: reading, isCHS: isCHS).contains { $0 != reading }
+  }
+
   /// 查詢給定英文單詞（大小寫不敏感）的詞頻權重（log10 概率）。
   /// 查無此詞、或 `config.isEnglishWordsEnabled` 關閉時回傳 nil。
   public func scoreOfEnglishWord(_ word: String) -> Double? {

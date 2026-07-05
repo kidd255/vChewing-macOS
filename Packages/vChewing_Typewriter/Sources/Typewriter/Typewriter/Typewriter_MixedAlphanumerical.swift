@@ -755,6 +755,15 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       return nil
     }
 
+    // 英文詞頻功能開啟時，「空白（陰平）結尾」的後綴屬於推測性切分，
+    // 必須是真實的國語音節：否則注音文的單符條目（如 ㄍ→ㄍ）會讓任意
+    // 英文尾字母被誤切（例：iphone -> iphon + ㄍ）。
+    // 明確敲聲調鍵的後綴、或功能未開啟時（注音文既有輸入路徑）不在此限。
+    if suffixEndsWithSpace,
+       handler.currentLM.config.isEnglishWordsEnabled,
+       !handler.currentLM.isRealSyllableReading(readingKey) {
+      return nil
+    }
     let hasFast = handler.currentLM.hasUnigramsForFast(keyArray: [readingKey])
     let unigrams = handler.currentLM.unigramsFor(keyArray: [readingKey])
     // Word-like 情境維持 fast-path 限制，避免 digit-leading 後綴意外勝出；

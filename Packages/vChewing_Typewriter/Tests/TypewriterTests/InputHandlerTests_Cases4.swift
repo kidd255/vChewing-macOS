@@ -1677,6 +1677,37 @@ extension InputHandlerTests {
     #expect(testHandler.assembler.actualKeys == ["hello", "\u{3128}\u{311B}"])
   }
 
+  // MARK: - Group I — Marking-Mode User Phrase Addition on English Nodes (IH490+)
+
+  /// 標記英文節點加詞：標記範圍跨過「英文節點＋空白節點」時，
+  /// KV 推導應修剪空白節點、長度有效性應成立，使 Enter 加詞可用。
+  @Test
+  func test_IH490_MixedEnglishLexicon_MarkingEnglishNodeYieldsCleanKVPair() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    testHandler.currentLM.lmUserPhrases.replaceData(textData: "iPhone iphone -3.0\n")
+    defer {
+      testHandler.currentLM.lmUserPhrases.clear()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("iphone ")
+    #expect(testHandler.assembler.actualKeys == ["iphone", " "])
+
+    // Shift+Left 兩次：跨過空白節點與英文節點，進入標記狀態。
+    var arrLeftEvent = KBEvent.KeyEventData.dataArrowLeft
+    arrLeftEvent.flags.insert(.shift)
+    #expect(testHandler.triageInput(event: arrLeftEvent.asEvent))
+    #expect(testHandler.triageInput(event: arrLeftEvent.asEvent))
+    #expect(testSession.state.type == .ofMarking)
+
+    // 空白節點應被修剪；value 為該節點目前顯示的自訂形（iPhone）。
+    let kvPair = testSession.state.data.userPhraseKVPair
+    #expect(kvPair.keyArray == ["iphone"])
+    #expect(kvPair.value == "iPhone")
+    #expect(testSession.state.data.isMarkedLengthValid)
+  }
+
   // MARK: - Fileprivate Helpers.
 
   /// 同步載入英文詞頻資料（套件內建資源），供測試使用。

@@ -111,4 +111,111 @@ extension MainAssemblyTests {
       }
     }
   }
+
+  /// 候選窗操作（加權／降權／濾除）必須對英文節點的候選通用
+  /// （注音／英文混合輸入模式；key 為小寫字母串）。
+  @Test
+  func test302_InputHandler_CandidateManipulators_EnglishNodes() throws {
+    testHandler.prefs.mixedAlphanumericalEnabled = true
+    testHandler.prefs.englishLexiconDetectionEnabled = true
+    LMAssembly.LMInstantiator.loadEnglishWordsData()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.prefs.mixedAlphanumericalEnabled = false
+      resetToAbortionAndClear()
+    }
+
+    func resetUserData() {
+      testHandler.currentLM.injectTestData(
+        userPhrases: { $0.replaceData(textData: "") },
+        userFilter: { $0.replaceData(textData: "") },
+        userSymbols: { $0.replaceData(textData: "") },
+        replacements: { $0.replaceData(textData: "") },
+        associates: { $0.replaceData(textData: "") }
+      )
+    }
+
+    let tasks: [CandidateManipulatorTask] = [
+      (.toBoost, optionCommandEqualEvent, "IPHONE"),
+      (.toNerf, optionCommandMinusEvent, "Iphone"),
+      (.toFilter, optionCommandDeleteEventPC, "Iphone"),
+    ]
+
+    for (action, eventDef, target) in tasks {
+      resetUserData()
+      resetToAbortionAndClear()
+      // 打英文詞入格（[iphone][空白]），游標移回英文節點後呼出候選窗。
+      // 空白鍵必須帶 keyCode（isSpace 依 keyCode 判定）。
+      typeSentenceOrCandidates("iphone")
+      press(NSEvent.KeyEventData(chars: " ", keyCode: KeyCode.kSpace.rawValue))
+      #expect(testSession.state.type == .ofInputting)
+      // 刪掉尾端空白節點，使組字區只剩英文節點（高亮預覽比對更精確）。
+      press(backspaceEvent)
+      #expect(testSession.state.type == .ofInputting)
+      press(dataArrowDown)
+      #expect(testSession.state.type == .ofCandidates)
+      #expect(testSession.state.candidates.map(\.value).contains(target))
+      highlightCandidateToValue(target)
+
+      func getSubLMDataFromMemory() -> String {
+        switch action {
+        case .toBoost, .toNerf: testHandler.currentLM.lmUserPhrases.strData
+        case .toFilter: testHandler.currentLM.lmFiltered.strData
+        }
+      }
+      let backupDataString = getSubLMDataFromMemory()
+      press(eventDef)
+      #expect(
+        backupDataString != getSubLMDataFromMemory(),
+        "英文候選的 \(action) 操作未寫入資料。"
+      )
+      // 寫入的詞條必須是「值 key」且 key 為小寫字母串。
+      let writtenData = getSubLMDataFromMemory()
+      #expect(writtenData.contains("\(target) iphone"), "寫入內容：\(writtenData)")
+      switch action {
+      case .toBoost:
+        #expect(testSession.state.candidates.map(\.value).first == target)
+      case .toNerf:
+        #expect(testSession.state.candidates.map(\.value).first != target)
+      case .toFilter:
+        #expect(!testSession.state.candidates.map(\.value).contains(target))
+      }
+    }
+  }
+
+  /// 片語編輯器的儲存路徑（LMMgr 作為 PhraseEditorDelegate）
+  /// 必須接受英文詞條並使其即時可查（設定 → 片語編輯 分頁的等價流程）。
+  @Test
+  func test303_PhraseEditorDelegate_AcceptsEnglishEntries() throws {
+    testHandler.prefs.mixedAlphanumericalEnabled = true
+    testHandler.prefs.englishLexiconDetectionEnabled = true
+    LMAssembly.LMInstantiator.loadEnglishWordsData()
+    testHandler.currentLM.setOptions { config in
+      config.isEnglishWordsEnabled = true
+    }
+    let mode = testSession.inputMode
+    let backupData = LMMgr.shared.retrieveData(mode: mode, type: .thePhrases)
+    defer {
+      LMMgr.saveData(mode: mode, type: .thePhrases, data: backupData)
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.prefs.mixedAlphanumericalEnabled = false
+    }
+
+    // 模擬片語編輯器的操作：讀出目前內容 → 追加英文詞條 → 存回。
+    var edited = LMMgr.shared.retrieveData(mode: mode, type: .thePhrases)
+    if let lastChar = edited.last, lastChar != "\n" { edited.append("\n") }
+    edited.append("iPadOS ipados -3.0\n")
+    LMMgr.saveData(mode: mode, type: .thePhrases, data: edited)
+    // saveData 觸發的重載在生產環境為非同步；此處強制同步重載以確保確定性。
+    testHandler.currentLM.loadUserPhrasesData(
+      path: LMMgr.userDictDataURL(mode: mode, type: .thePhrases).path,
+      filterPath: nil,
+      async: false
+    )
+
+    // 詞條應即時可查（LMI 查詢層）。
+    let values = testHandler.currentLM.unigramsFor(keyArray: ["ipados"]).map(\.current)
+    #expect(values.contains("iPadOS"), "查得：\(values)")
+    #expect(testHandler.currentLM.hasUnigramsForFast(keyArray: ["ipados"]))
+  }
 }

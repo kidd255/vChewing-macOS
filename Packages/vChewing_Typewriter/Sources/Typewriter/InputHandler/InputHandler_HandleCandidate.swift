@@ -78,8 +78,14 @@ extension InputHandlerProtocol {
       let isFilter = input.isDelete || input.isBackSpace
       if !(0 ..< candidates.count).contains(ctlCandidate.highlightedIndex) { break manipulator }
       if !prefs.allowRescoringSingleKanjiCandidates || isFilter {
-        if candidates[highlightedIndex].keyArray.count < 2 || candidates[highlightedIndex].value
-          .count < 2 {
+        let highlightedPair = candidates[highlightedIndex]
+        // 英文節點候選（單鍵、字母 key；注音／英文混合輸入模式）以「詞」
+        // 為單位，不受單漢字保護規則限制。
+        let isEnglishWordPair = highlightedPair.keyArray.count == 1
+          && isEnglishSingleNodeKey(highlightedPair.keyArray.first ?? "")
+          && highlightedPair.value.count >= 2
+        if !isEnglishWordPair,
+           highlightedPair.keyArray.count < 2 || highlightedPair.value.count < 2 {
           break manipulator
         }
       }
