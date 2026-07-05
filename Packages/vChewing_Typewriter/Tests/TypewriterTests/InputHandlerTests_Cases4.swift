@@ -1549,6 +1549,73 @@ extension InputHandlerTests {
     #expect(englishSwap == nil)
   }
 
+  // MARK: - Group G — CN/EN Interpretation Preference Learning (IH470+)
+
+  /// 使用者把英文節點互換為注音解讀後，同一字母序列的下一次輸入
+  /// 應直接以注音解讀呈現（選字學習，PRD UC-5 的反向情境）。
+  @Test
+  func test_IH470_MixedEnglishLexicon_SwapToPhoneticIsRemembered() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -5")
+    defer {
+      cleanup()
+      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    // 第一輪：詞頻判斷偏向英文（摸 -5 弱於 ai -4.68+偏置）。
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    testHandler.assembler.cursor = 1
+    // 使用者手動互換為注音解讀。
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ㄇㄛ"], value: "摸"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ", " "])
+
+    // 第二輪：同一字母序列應直接走注音路徑。
+    testHandler.clear()
+    testSession.resetInputHandler(forceComposerCleanup: true)
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ"])
+    #expect(testHandler.generateStateOfInputting().displayedText == "摸")
+  }
+
+  /// 使用者把注音節點互換為英文原文後，同一字母序列的下一次輸入
+  /// 應直接以英文解讀呈現（PRD UC-5）。
+  @Test
+  func test_IH471_MixedEnglishLexicon_SwapToEnglishIsRemembered() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    // 第一輪：詞頻判斷偏向中文（摸 -1 強於 ai -4.68+偏置）。
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ"])
+    // 使用者手動互換為英文原文。
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ai"], value: "ai"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+    #expect(testHandler.assembler.actualKeys == ["ai"])
+
+    // 第二輪：同一字母序列應直接走英文入格路徑。
+    testHandler.clear()
+    testSession.resetInputHandler(forceComposerCleanup: true)
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "ai ")
+  }
+
   // MARK: - Fileprivate Helpers.
 
   /// 同步載入英文詞頻資料（套件內建資源），供測試使用。

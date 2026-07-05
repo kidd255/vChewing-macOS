@@ -83,6 +83,13 @@ extension InputHandlerProtocol {
       enforceRetokenization: false
     )
     assembler.cursor = Swift.min(preservedCursor, assembler.length)
+
+    // 記住這次互換的解讀偏好：同一字母序列的下一次輸入直接以偏好解讀呈現。
+    let lettersKey = isEnglishSingleNodeKey(candidateKey) ? candidateKey : nodeKey
+    currentLM.memorizeInterpretationPreference(
+      lettersKey: lettersKey,
+      prefersEnglish: isEnglishSingleNodeKey(candidateKey)
+    )
     return true
   }
 

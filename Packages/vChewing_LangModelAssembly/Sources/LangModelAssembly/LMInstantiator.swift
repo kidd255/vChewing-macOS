@@ -37,10 +37,13 @@ extension LMAssembly {
     // 這句需要留著，不然無法被 package 外界存取。
     public init(
       isCHS: Bool = false,
-      pomDataURL: URL? = nil
+      pomDataURL: URL? = nil,
+      interpretationPreferenceURL: URL? = nil
     ) {
       self.isCHS = isCHS
       self.mtxLXPerceptor = .init(.init(dataURL: pomDataURL))
+      self.interpretationPreferences = LMAssembly
+        .InterpretationPreferenceStore(dataURL: interpretationPreferenceURL)
     }
 
     // MARK: Public
@@ -884,6 +887,9 @@ extension LMAssembly {
     // 磁帶資料模組。「currentCassette」對外唯讀，僅用來讀取磁帶本身的中繼資料（Metadata）。
     static var lmCassette = LMCassette()
     static var lmPlainBopomofo = LMPlainBopomofo()
+    // 「中／英解讀偏好」記憶（注音／英文混合輸入模式所需）。
+    let interpretationPreferences: LMAssembly.InterpretationPreferenceStore
+
     // 英文詞頻資料模組（注音／英文混合輸入模式所需），資料為套件內建資源。
     static var lmEnglishWords = LMCoreEX(
       reverse: false,

@@ -57,13 +57,22 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     }
     if input.isSpace {
       guard !handler.mixedAlphanumericalBuffer.isEmpty else { return nil }
-      let shouldPreferASCIIWordOnSpace = shouldPreferASCIIWordPath(
+      // 解讀偏好記憶優先：使用者曾在候選窗手動互換過同一字母序列的解讀時，
+      // 直接以其偏好覆蓋啟發式與詞頻判斷。
+      let rememberedInterpretation: Bool? = {
+        let buffer = handler.mixedAlphanumericalBuffer
+        guard buffer.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil else {
+          return nil
+        }
+        return handler.currentLM.fetchInterpretationPreference(lettersKey: buffer)
+      }()
+      let shouldPreferASCIIWordOnSpace = rememberedInterpretation ?? shouldPreferASCIIWordPath(
         fullInput: handler.mixedAlphanumericalBuffer,
         minimumOverwriteCount: 1
       )
       // 英文詞頻表輔助判斷：零覆寫、可組成合法注音的英文詞（如 ai）
       // 無法被破壞性覆寫啟發式偵測到，須以詞頻比較決定。
-      let lexiconPrefersASCIIOnSpace = lexiconPrefersASCIIWordOnSpace(
+      let lexiconPrefersASCIIOnSpace = rememberedInterpretation ?? lexiconPrefersASCIIWordOnSpace(
         fullInput: handler.mixedAlphanumericalBuffer
       )
       // shouldPreferASCIIWordPath 會阻斷 auto-split，以防止 tod / film 等英文詞被誤拆為注音。
