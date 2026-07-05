@@ -246,6 +246,18 @@ extension InputHandlerProtocol {
     explicitlyChosen: Bool = false
   ) {
     let theCandidate: Homa.CandidatePair = .init(candidate)
+
+    // 注音／英文混合輸入：跨解讀互換候選（候選 keyArray 與節點 key 分屬
+    // 英文／注音兩種解讀）無法以一般覆寫流程套用，須先就地重斷詞。
+    if applyCrossInterpretationSwapIfNeeded(
+      candidate: theCandidate, explicitlyChosen: explicitlyChosen
+    ) {
+      if moveCursorAfterSelectingCandidate, respectCursorPushing {
+        try? assembler.jumpCursorBySegment(to: .front)
+      }
+      return
+    }
+
     let preservedSentenceBeforeConsolidation = assembler.assembledSentence
     let preservedCursorPosition = actualNodeCursorPosition
 
@@ -708,7 +720,10 @@ extension InputHandlerProtocol {
       }
     }
 
-    return arrCandidates.map { ($0.keyArray, $0.value) }
+    var finalCandidates: [CandidateInState] = arrCandidates.map { ($0.keyArray, $0.value) }
+    // 注音／英文混合輸入：追加游標所在節點的跨解讀互換候選。
+    finalCandidates.append(contentsOf: crossInterpretationSwapCandidates())
+    return finalCandidates
   }
 
   /// 移除重複候選字詞（以讀音 + 詞值做鍵），維持原順序。

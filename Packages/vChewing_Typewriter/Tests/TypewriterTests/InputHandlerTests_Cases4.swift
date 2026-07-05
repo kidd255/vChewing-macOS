@@ -1435,6 +1435,120 @@ extension InputHandlerTests {
     #expect(!testSession.recentCommissions.joined().contains("ru"))
   }
 
+  // MARK: - Group F — Cross-Interpretation Swap via Candidate Window (IH460+)
+
+  /// 游標在英文節點上時，候選清單應包含大小寫變體與「注音重解讀」候選。
+  @Test
+  func test_IH460_MixedEnglishLexicon_EnglishNodeOffersPhoneticCandidates() throws {
+    let (testHandler, _) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -5")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    testHandler.assembler.cursor = 1 // 游標移到英文節點之後。
+
+    let candidates = testHandler.generateArrayOfCandidates()
+    let values = candidates.map(\.value)
+    #expect(values.contains("ai"))
+    #expect(values.contains("Ai")) // 大小寫變體。
+    // 注音重解讀候選（keyArray 為讀音、value 為中文）。
+    let phoneticSwap = candidates.first { $0.keyArray == ["ㄇㄛ"] && $0.value == "摸" }
+    #expect(phoneticSwap != nil)
+  }
+
+  /// 在英文節點上選擇「注音重解讀」候選後，該節點應就地換為注音節點。
+  @Test
+  func test_IH461_MixedEnglishLexicon_ApplyPhoneticSwapOnEnglishNode() throws {
+    let (testHandler, _) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -5")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ")
+    testHandler.assembler.cursor = 1
+
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ㄇㄛ"], value: "摸"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "摸 ")
+  }
+
+  /// 游標在「陰平單讀音」的中文節點上、且其反查鍵序為已知英文詞時，
+  /// 候選清單應包含英文原文候選。
+  @Test
+  func test_IH462_MixedEnglishLexicon_PhoneticNodeOffersEnglishCandidates() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    #expect(throws: Never.self) { try testHandler.assembler.insertKey("ㄇㄛ") }
+    testSession.switchState(testHandler.generateStateOfInputting())
+
+    let candidates = testHandler.generateArrayOfCandidates()
+    let englishSwap = candidates.first { $0.keyArray == ["ai"] && $0.value == "ai" }
+    #expect(englishSwap != nil)
+  }
+
+  /// 在中文節點上選擇英文原文候選後，該節點應就地換為英文節點。
+  @Test
+  func test_IH463_MixedEnglishLexicon_ApplyEnglishSwapOnPhoneticNode() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    #expect(throws: Never.self) { try testHandler.assembler.insertKey("ㄇㄛ") }
+    testSession.switchState(testHandler.generateStateOfInputting())
+
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ai"], value: "ai"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+
+    #expect(testHandler.assembler.actualKeys == ["ai"])
+    #expect(testHandler.generateStateOfInputting().displayedText == "ai")
+  }
+
+  /// 帶聲調的讀音（非陰平）不得提供英文互換候選：
+  /// 使用者實際鍵入含聲調鍵，該鍵序不可能是英文詞。
+  @Test
+  func test_IH464_MixedEnglishLexicon_TonedReadingsOfferNoEnglishSwap() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄋㄧˇ 你 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    #expect(throws: Never.self) { try testHandler.assembler.insertKey("ㄋㄧˇ") }
+    testSession.switchState(testHandler.generateStateOfInputting())
+
+    let candidates = testHandler.generateArrayOfCandidates()
+    let englishSwap = candidates.first { $0.keyArray == ["su"] }
+    #expect(englishSwap == nil)
+  }
+
   // MARK: - Fileprivate Helpers.
 
   /// 同步載入英文詞頻資料（套件內建資源），供測試使用。
