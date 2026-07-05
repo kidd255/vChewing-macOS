@@ -156,6 +156,20 @@ struct LMEnglishWordsTests {
     #expect(LMAssembly.LMInstantiator.isEnglishWordsDataLoaded)
   }
 
+  @Test
+  func testEnglishWords_UserPhrasesWithEnglishKeysMergeIntoCandidates() throws {
+    try loadEnglishWordsDataSynchronously()
+    defer { LMAssembly.LMInstantiator.disconnectEnglishWordsData() }
+    let instance = LMAssembly.LMInstantiator().setOptions { config in
+      config.isEnglishWordsEnabled = true
+    }
+    // 使用者片語（值 讀音 權重）：英文 key 必須原樣存活並參與查詢。
+    instance.lmUserPhrases.replaceData(textData: "iPhone iphone -3.0\n")
+    let values = instance.unigramsFor(keyArray: ["iphone"]).map(\.current)
+    #expect(values.contains("iPhone"), "查得：\(values)")
+    #expect(instance.hasUnigramsForFast(keyArray: ["iphone"]))
+  }
+
   // MARK: Private
 
   /// 同步載入英文詞頻資料，供測試使用。
