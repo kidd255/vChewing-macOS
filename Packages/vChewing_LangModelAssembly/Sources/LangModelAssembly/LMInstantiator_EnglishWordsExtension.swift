@@ -37,25 +37,12 @@ extension LMAssembly.LMInstantiator {
       vCLMLog("lmEnglishWords: Bundled resource not found. Feature disabled.")
       return
     }
-    if !Self.asyncLoadingUserData {
-      Self.lmEnglishWords.open(url.path)
-      vCLMLog("lmEnglishWords: \(Self.lmEnglishWords.count) entries of data loaded.")
-    } else {
-      LMAssembly.fileHandleQueue.async {
-        var newStore = LMAssembly.LMCoreEX(
-          reverse: false,
-          consolidate: false,
-          defaultScore: { _ in -8.0 },
-          forceDefaultScore: false
-        )
-        newStore.open(url.path)
-        let count = newStore.count
-        asyncOnMain {
-          Self.lmEnglishWords = newStore
-          vCLMLog("lmEnglishWords: \(count) entries of data loaded.")
-        }
-      }
-    }
+    // 一律同步載入（無視 asyncLoadingUserData）：本套件啟用了
+    // defaultIsolation(MainActor)，LMCoreEX 的解析工作不得移往背景佇列
+    // （Swift 隔離斷言會直接終止輸入法程序）。資料量約 2.5 萬行，
+    // 首次啟用時的一次性解析成本可忽略。
+    Self.lmEnglishWords.open(url.path)
+    vCLMLog("lmEnglishWords: \(Self.lmEnglishWords.count) entries of data loaded.")
   }
 
   /// 將英文詞頻資料自記憶體卸除（主要供單元測試使用）。

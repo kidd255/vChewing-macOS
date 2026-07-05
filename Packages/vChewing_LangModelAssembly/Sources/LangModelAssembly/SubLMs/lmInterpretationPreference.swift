@@ -67,23 +67,22 @@ extension LMAssembly {
 
     private var payload: Payload = .init()
 
+    // 讀寫皆在呼叫端（MainActor）直接進行，不移往背景佇列：本套件啟用了
+    // defaultIsolation(MainActor)，跨佇列觸碰 actor 隔離狀態會觸發
+    // Swift 隔離斷言而終止程序。偏好檔案極小（上限 256 筆），同步 IO 成本可忽略。
+
     private func load() {
       guard let dataURL else { return }
-      LMAssembly.withFileHandleQueueSync {
-        guard let rawData = try? Data(contentsOf: dataURL),
-              let decoded = try? JSONDecoder().decode(Payload.self, from: rawData)
-        else { return }
-        self.payload = decoded
-      }
+      guard let rawData = try? Data(contentsOf: dataURL),
+            let decoded = try? JSONDecoder().decode(Payload.self, from: rawData)
+      else { return }
+      payload = decoded
     }
 
     private func save() {
       guard let dataURL else { return }
-      let payloadToSave = payload
-      LMAssembly.withFileHandleQueueSync {
-        guard let encoded = try? JSONEncoder().encode(payloadToSave) else { return }
-        try? encoded.write(to: dataURL, options: .atomic)
-      }
+      guard let encoded = try? JSONEncoder().encode(payload) else { return }
+      try? encoded.write(to: dataURL, options: .atomic)
     }
   }
 }

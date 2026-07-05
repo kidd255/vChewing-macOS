@@ -142,6 +142,20 @@ struct LMEnglishWordsTests {
     #expect(instance.hasUnigramsForFast(keyArray: [newestWord]))
   }
 
+  @Test
+  func testEnglishWords_LoadIsSafeUnderAsyncUserDataFlag() throws {
+    // 生產環境 asyncLoadingUserData == true。載入流程不得將 MainActor
+    // 隔離的解析工作丟到背景佇列（Swift 隔離斷言會直接終止輸入法程序）。
+    let originalAsyncLoading = LMAssembly.LMInstantiator.asyncLoadingUserData
+    LMAssembly.LMInstantiator.asyncLoadingUserData = true
+    defer {
+      LMAssembly.LMInstantiator.asyncLoadingUserData = originalAsyncLoading
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+    }
+    LMAssembly.LMInstantiator.loadEnglishWordsData()
+    #expect(LMAssembly.LMInstantiator.isEnglishWordsDataLoaded)
+  }
+
   // MARK: Private
 
   /// 同步載入英文詞頻資料，供測試使用。
