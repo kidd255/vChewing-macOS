@@ -5,6 +5,7 @@ Guidance for Claude-family coding agents working on the vChewing (唯音) macOS 
 ## Quick Checklist
 
 - **Language**：Documentation、comments、reviews 僅能使用 English 或 zh-Hant-TW（檔名結尾 `-CHS` 可用 zh-Hans）。尤其注意中文資訊電子術語必須得是 zh-Hant-TW。
+- **回覆語言**：一律使用繁體中文（台灣用語）回覆使用者。
 - **Commits**：遵循 `ModuleName // SubModuleName: Change.` 的 Conventional Commit 風格。
 - **Scope**：主要工作區位於 `Packages/`。Linux 環境僅構建 `vChewing_Typewriter` 與其依賴。macOS 構建使用 `Package.swift` + `Makefile` + `BundleApps` CommandPlugin。
 - **UI 規範**：所有視窗使用 `vChewing_OSFrameworkImpl` 的 AppKit Result Builder DSL，不得引入 Interface Builder 資產。
