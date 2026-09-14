@@ -107,7 +107,7 @@ private struct KeyDropContext {
   )
     -> Self? {
     guard inputHandler.assembler.keys.count > 1 else { return nil }
-    guard !inputHandler.assembler.isCursorAtEdge(direction: direction) else { return nil }
+    guard !inputHandler.assembler.isCursorAtAssemblerEdge(direction: direction) else { return nil }
     let currentAssembly = inputHandler.assembler.assembledSentence
     let cursorAfterTask = switch direction {
     case .front: inputHandler.assembler.cursor + 1
@@ -217,9 +217,9 @@ extension InputHandlerProtocol {
     guard isInvalidEdgeCursorSituation() else { return }
     backupCursor = assembler.cursor
     switch prefs.useRearCursorMode {
-    case false where !assembler.isCursorAtEdge(direction: .front):
+    case false where !assembler.isCursorAtAssemblerEdge(direction: .front):
       try? assembler.moveCursorStepwise(to: .front)
-    case true where !assembler.isCursorAtEdge(direction: .rear):
+    case true where !assembler.isCursorAtAssemblerEdge(direction: .rear):
       try? assembler.moveCursorStepwise(to: .rear)
     default: break
     }
@@ -246,6 +246,18 @@ extension InputHandlerProtocol {
     explicitlyChosen: Bool = false
   ) {
     let theCandidate: Homa.CandidatePair = .init(candidate)
+
+    // 注音／英文混合輸入：跨解讀互換候選（候選 keyArray 與節點 key 分屬
+    // 英文／注音兩種解讀）無法以一般覆寫流程套用，須先就地重斷詞。
+    if applyCrossInterpretationSwapIfNeeded(
+      candidate: theCandidate, explicitlyChosen: explicitlyChosen
+    ) {
+      if moveCursorAfterSelectingCandidate, respectCursorPushing {
+        try? assembler.jumpCursorBySegment(to: .front)
+      }
+      return
+    }
+
     let preservedSentenceBeforeConsolidation = assembler.assembledSentence
     let preservedCursorPosition = actualNodeCursorPosition
 
@@ -373,9 +385,9 @@ extension InputHandlerProtocol {
     theState.data.rawDisplayTextSegments = rawDisplayTextSegmentsIfNeeded
     theState.data.cursor = convertCursorForDisplay(assembler.cursor)
     let markerBackup = assembler.marker
-    if assembler.isCursorAtEdge(direction: .front) {
+    if assembler.isCursorAtAssemblerEdge(direction: .front) {
       try? assembler.jumpCursorBySegment(to: .rear, isMarker: true)
-    } else if assembler.isCursorAtEdge(direction: .rear) {
+    } else if assembler.isCursorAtAssemblerEdge(direction: .rear) {
       try? assembler.jumpCursorBySegment(to: .front, isMarker: true)
     } else {
       try? assembler.jumpCursorBySegment(to: prefs.useRearCursorMode ? .front : .rear, isMarker: true)
@@ -440,6 +452,47 @@ extension InputHandlerProtocol {
     composer = rebuiltComposer
   }
 
+  /// 將英文段落以單鍵節點插入組字器（注音／英文混合輸入模式）。
+  ///
+  /// key 為段落的全小寫形式、value 為大小寫如實的原文（由執行期 gram 提供、
+  /// 權重領先於詞頻表變體）。段落與其他注音節點同存於組字區，直至使用者遞交。
+  /// - Parameters:
+  ///   - segment: 英文段落（大小寫如實）。
+  ///   - appendSpaceNode: 是否在英文節點之後追加一個空白節點（Space 確認時使用，
+  ///     以保留英文詞距）。
+  /// - Returns: 插入成功與否。失敗時（詞頻功能未啟用、段落不符合英文 key
+  ///   正規形式、或組字器拒收）呼叫端應回退既有的直接遞交路徑。
+  @discardableResult
+  func insertEnglishSegmentIntoAssembler(_ segment: String, appendSpaceNode: Bool = false) -> Bool {
+    guard prefs.mixedAlphanumericalEnabled else { return false }
+    guard currentLM.registerRuntimeEnglishWordGrams(for: segment) else { return false }
+    guard (try? assembler.insertKey(segment.lowercased())) != nil else { return false }
+    if appendSpaceNode {
+      // 空白節點插入失敗（理論上不會發生）不影響英文節點本身。
+      try? assembler.insertKey(" ")
+    }
+    retrievePOMSuggestions(apply: true)
+    return true
+  }
+
+  /// 檢查「結尾恰好落在游標位置」的節點是否為英文節點（單鍵、全小寫字母 key），
+  /// 是的話回傳其 value（大小寫如實的原文）。供 BackSpace 的「英文節點重開緩衝」使用。
+  func englishSegmentEndingAtCursor() -> String? {
+    let cursor = assembler.cursor
+    guard cursor > 0 else { return nil }
+    var position = 0
+    for gramInPath in assembler.assembledSentence {
+      let nextPosition = position + gramInPath.keyArray.count
+      defer { position = nextPosition }
+      guard nextPosition >= cursor else { continue }
+      guard nextPosition == cursor else { return nil }
+      guard gramInPath.keyArray.count == 1, let key = gramInPath.keyArray.first else { return nil }
+      guard key.range(of: "^[a-z]+$", options: .regularExpression) != nil else { return nil }
+      return gramInPath.value
+    }
+    return nil
+  }
+
   /// 就地增刪詞之後，需要就地更新游標上下文單元圖資料。
   public func updateUnigramData() -> Bool {
     (try? assembler.assignNodes(updateExisting: true)) != nil
@@ -464,8 +517,8 @@ extension InputHandlerProtocol {
     // 防止指向虛位；`assembler.length` 表示最前端的虛位（cursor 可達）。
     // `actualNodeCursorPosition` 應回傳對應 `assembler.keys.indices` 的真實索引。
     let validIndices = assembler.keys.indices
-    let atFrontEdge = assembler.isCursorAtEdge(direction: .front)
-    let atRearEdge = assembler.isCursorAtEdge(direction: .rear)
+    let atFrontEdge = assembler.isCursorAtAssemblerEdge(direction: .front)
+    let atRearEdge = assembler.isCursorAtAssemblerEdge(direction: .rear)
     let delta = ((atFrontEdge || !prefs.useRearCursorMode) && !atRearEdge ? 1 : 0)
     let pos = Swift.min(
       assembler.cursor - delta,
@@ -476,8 +529,8 @@ extension InputHandlerProtocol {
 
   public var homaCandidateCursorType: Homa.Assembler.CandidateCursor {
     switch prefs.useRearCursorMode {
-    case false where assembler.isCursorAtEdge(direction: .rear): .placedRear
-    case true where assembler.isCursorAtEdge(direction: .front): .placedFront
+    case false where assembler.isCursorAtAssemblerEdge(direction: .rear): .placedRear
+    case true where assembler.isCursorAtAssemblerEdge(direction: .front): .placedFront
     case false: .placedFront
     case true: .placedRear
     }
@@ -545,7 +598,7 @@ extension InputHandlerProtocol {
     let cursorToCheck = givenCursor ?? assembler.cursor
     // prefs.useRearCursorMode 為 0 (false) 時（macOS 注音選字），最後方的游標位置不合邏輯。
     // prefs.useRearCursorMode 為 1 (true) 時（微軟新注音選字），最前方的游標位置不合邏輯。
-    // 註：cursor == 0 的時候為最後方。方法遵循 `assembler.isCursorAtEdge(` 的實作。
+    // 註：cursor == 0 的時候為最後方。方法遵循 `assembler.isCursorAtAssemblerEdge(` 的實作。
     switch prefs.useRearCursorMode {
     case false where cursorToCheck == 0: return true
     case true where cursorToCheck == assembler.length: return true
@@ -667,7 +720,10 @@ extension InputHandlerProtocol {
       }
     }
 
-    return arrCandidates.map { ($0.keyArray, $0.value) }
+    var finalCandidates: [CandidateInState] = arrCandidates.map { ($0.keyArray, $0.value) }
+    // 注音／英文混合輸入：追加游標所在節點的跨解讀互換候選。
+    finalCandidates.append(contentsOf: crossInterpretationSwapCandidates())
+    return finalCandidates
   }
 
   /// 移除重複候選字詞（以讀音 + 詞值做鍵），維持原順序。
@@ -856,7 +912,7 @@ extension InputHandlerProtocol {
   /// - Returns: 生成的標點符號索引鍵頭。
   func generatePunctuationNamePrefix(withKeyCondition input: InputSignalProtocol) -> String? {
     if prefs.halfWidthPunctuationEnabled {
-      let hasCtrlOrOption = !input.keyModifierFlags.isDisjoint(with: [.control, .option])
+      let hasCtrlOrOption = input.isHoldingAny([.control, .option])
       return hasCtrlOrOption ? nil : "_half_punctuation_"
     }
     // 注意：這一行為 SHIFT+ALT+主鍵盤數字鍵專用，強制無視不同地區的鍵盤在這個按鍵組合下的符號輸入差異。
@@ -865,7 +921,7 @@ extension InputHandlerProtocol {
        input.commonKeyModifierFlags == [.option, .shift] {
       return "_shift_alt_punctuation_"
     }
-    switch (input.isControlHold, input.isOptionHold) {
+    switch (input.isControlHeld, input.isOptionHeld) {
     case (true, true): return "_alt_ctrl_punctuation_"
     case (true, false): return "_ctrl_punctuation_"
     case (false, true): return "_alt_punctuation_"
@@ -905,10 +961,10 @@ extension InputHandlerProtocol {
     }
     switch prefs.useRearCursorMode {
     case false,
-         true where assembler.isCursorAtEdge(direction: .front):
+         true where assembler.isCursorAtAssemblerEdge(direction: .front):
       return assembler.fetchCandidates(filter: .endAt)
     case true,
-         false where assembler.isCursorAtEdge(direction: .rear):
+         false where assembler.isCursorAtAssemblerEdge(direction: .rear):
       return assembler.fetchCandidates(filter: .beginAt)
     }
   }

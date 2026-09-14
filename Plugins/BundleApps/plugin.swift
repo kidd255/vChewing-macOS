@@ -272,7 +272,9 @@ extension BundleAppsPlugin {
     // the bundles are found when the .app is launched by the system.
     //
     // Exclude build-tool-only bundles that are not needed at runtime.
-    let excludedBundlePrefixes = ["VanguardLexicon_", "LangModelAssembly_"]
+    // Note: LangModelAssembly_* is needed at runtime since it carries the
+    // bundled English word-frequency table (EnglishWordFrequencies.txt).
+    let excludedBundlePrefixes = ["VanguardLexicon_"]
     for bundle in spmBundles {
       let name = bundle.lastPathComponent
       if excludedBundlePrefixes.contains(where: { name.hasPrefix($0) }) { continue }

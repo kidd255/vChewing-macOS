@@ -359,13 +359,32 @@ extension IMEStateData {
   }
 
   public var isMarkedLengthValid: Bool {
-    Self.allowedMarkLengthRange.contains(markedRange.count)
+    if Self.allowedMarkLengthRange.contains(markedRange.count) { return true }
+    // 英文節點（注音／英文混合輸入模式；key 為全小寫字母的單鍵）以「詞」
+    // 為單位計數，不受顯示字元數上限限制（如 particularly＝12 字元、1 個詞）。
+    let meaningfulReadings = markedReadings.filter { $0 != " " }
+    guard !meaningfulReadings.isEmpty else { return false }
+    let isPureEnglish = meaningfulReadings.allSatisfy { reading in
+      !reading.isEmpty && reading.unicodeScalars.allSatisfy { (97 ... 122).contains($0.value) }
+    }
+    return isPureEnglish
+      && meaningfulReadings.count <= PrefMgr.sharedSansDidSetOps.maxCandidateLength
   }
 
   public var userPhraseKVPair: CandidateInState {
-    let key = markedReadings
-    let value = rawDisplayedText.map(\.description)[markedRange].joined()
-    return (key, value)
+    var key = markedReadings
+    var valueCells = Array(rawDisplayedText.map(\.description)[markedRange])
+    // 修剪頭尾的空白節點：英文詞以「詞節點＋空白節點」入格，
+    // 標記範圍若含空白節點會污染詞條（空白 key 的顯示寬度恆為單一空白字元）。
+    while key.first == " ", valueCells.first == " " {
+      key.removeFirst()
+      valueCells.removeFirst()
+    }
+    while key.last == " ", valueCells.last == " " {
+      key.removeLast()
+      valueCells.removeLast()
+    }
+    return (key, valueCells.joined())
   }
 
   public static var allowedMarkLengthRange: ClosedRange<Int> {

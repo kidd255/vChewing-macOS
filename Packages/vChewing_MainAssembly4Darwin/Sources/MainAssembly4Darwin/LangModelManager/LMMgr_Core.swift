@@ -17,11 +17,13 @@ extension Shared.InputMode {
     init() {
       self.chs = LMAssembly.LMInstantiator(
         isCHS: true,
-        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHS)
+        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHS),
+        interpretationPreferenceURL: LMMgr.interpretationPreferenceDataURL()
       )
       self.cht = LMAssembly.LMInstantiator(
         isCHS: false,
-        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHT)
+        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHT),
+        interpretationPreferenceURL: LMMgr.interpretationPreferenceDataURL()
       )
     }
 

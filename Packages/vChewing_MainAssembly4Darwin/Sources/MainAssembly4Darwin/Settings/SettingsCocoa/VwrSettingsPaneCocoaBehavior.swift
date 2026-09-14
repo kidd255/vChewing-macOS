@@ -84,11 +84,21 @@ extension SettingsPanesCocoa {
                 prefUITab: .tabBehavior
               )
             }?.boxed()
+            NSStackView.buildSection(width: innerContentWidth) {
+              UserDef.kReflectBPMFVSInCompositionBuffer.renderCocoa(
+                fixWidth: innerContentWidth,
+                prefUITab: .tabBehavior
+              )
+            }
             NSView()
           }
           NSTabView.TabPage(title: "Ｃ") {
             NSStackView.buildSection(width: innerContentWidth) {
               UserDef.kMixedAlphanumericalEnabled.renderCocoa(
+                fixWidth: innerContentWidth,
+                prefUITab: .tabBehavior
+              )
+              UserDef.kEnglishLexiconDetectionEnabled.renderCocoa(
                 fixWidth: innerContentWidth,
                 prefUITab: .tabBehavior
               )
@@ -98,15 +108,15 @@ extension SettingsPanesCocoa {
                 fixWidth: innerContentWidth,
                 prefUITab: .tabBehavior
               )
+              UserDef.kPreferredRevolverForceLevel.renderCocoa(
+                fixWidth: innerContentWidth,
+                prefUITab: .tabBehavior
+              )
               UserDef.kEscToCleanInputBuffer.renderCocoa(
                 fixWidth: innerContentWidth,
                 prefUITab: .tabBehavior
               )
               UserDef.kAlsoConfirmAssociatedCandidatesByEnter.renderCocoa(
-                fixWidth: innerContentWidth,
-                prefUITab: .tabBehavior
-              )
-              UserDef.kReflectBPMFVSInCompositionBuffer.renderCocoa(
                 fixWidth: innerContentWidth,
                 prefUITab: .tabBehavior
               )

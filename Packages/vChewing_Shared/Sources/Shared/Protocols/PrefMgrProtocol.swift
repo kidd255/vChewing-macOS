@@ -60,6 +60,7 @@ public protocol PrefMgrProtocol {
   var togglingAlphanumericalModeWithLShift: Bool { get set }
   var togglingAlphanumericalModeWithRShift: Bool { get set }
   var consolidateContextOnCandidateSelection: Bool { get set }
+  var preferredRevolverForceLevel: Int { get set }
   var hardenVerticalPunctuations: Bool { get set }
   var trimUnfinishedReadingsOnCommit: Bool { get set }
   var alwaysShowTooltipTextsHorizontally: Bool { get set }
@@ -86,6 +87,7 @@ public protocol PrefMgrProtocol {
   var cns11643Enabled: Bool { get set }
   var cassetteEnabled: Bool { get set }
   var mixedAlphanumericalEnabled: Bool { get set }
+  var englishLexiconDetectionEnabled: Bool { get set }
   var symbolInputEnabled: Bool { get set }
   var chineseConversionEnabled: Bool { get set }
   var shiftJISShinjitaiOutputEnabled: Bool { get set }

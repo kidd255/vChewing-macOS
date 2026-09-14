@@ -51,6 +51,7 @@ nonisolated public enum UserDef: String, CaseIterable, Identifiable, Sendable {
   case kSpaceKeyBehaviorAgainstICB = "SpaceKeyBehaviorAgainstICB"
   case kCassetteEnabled = "CassetteEnabled"
   case kMixedAlphanumericalEnabled = "MixedAlphanumericalEnabled"
+  case kEnglishLexiconDetectionEnabled = "EnglishLexiconDetectionEnabled"
   case kCNS11643Enabled = "CNS11643Enabled"
   case kSymbolInputEnabled = "SymbolInputEnabled"
   case kChineseConversionEnabled = "ChineseConversionEnabled"
@@ -88,6 +89,7 @@ nonisolated public enum UserDef: String, CaseIterable, Identifiable, Sendable {
   case kUpperCaseLetterKeyBehavior = "UpperCaseLetterKeyBehavior"
   case kNumPadCharInputBehavior = "NumPadCharInputBehavior"
   case kConsolidateContextOnCandidateSelection = "ConsolidateContextOnCandidateSelection"
+  case kPreferredRevolverForceLevel = "PreferredRevolverForceLevel"
   case kHardenVerticalPunctuations = "HardenVerticalPunctuations"
   case kTrimUnfinishedReadingsOnCommit = "TrimUnfinishedReadingsOnCommit"
   case kAlwaysShowTooltipTextsHorizontally = "AlwaysShowTooltipTextsHorizontally"
@@ -372,6 +374,7 @@ nonisolated extension UserDef {
     case .kCursorPlacementAfterSelectingCandidate: 0 ... 2
     case .kCandidateNarrationToggleType: 0 ... 2
     case .kCandidateStateJKHLBehavior: 0 ... 2
+    case .kPreferredRevolverForceLevel: 0 ... 2
     case .kSpecifiedNotifyUIColorScheme: 0 ... 2
     case .kForceCassetteChineseConversion: 0 ... 2
     case .kNumPadCharInputBehavior: 0 ... 2
@@ -461,6 +464,7 @@ nonisolated extension UserDef {
     case .kSpaceKeyBehaviorAgainstICB: return .integer(1)
     case .kCassetteEnabled: return .bool(false)
     case .kMixedAlphanumericalEnabled: return .bool(false)
+    case .kEnglishLexiconDetectionEnabled: return .bool(true)
     case .kCNS11643Enabled: return .bool(false)
     case .kSymbolInputEnabled: return .bool(true)
     case .kChineseConversionEnabled: return .bool(false)
@@ -498,6 +502,7 @@ nonisolated extension UserDef {
     case .kUpperCaseLetterKeyBehavior: return .integer(0)
     case .kNumPadCharInputBehavior: return .integer(0)
     case .kConsolidateContextOnCandidateSelection: return .bool(true)
+    case .kPreferredRevolverForceLevel: return .integer(2)
     case .kHardenVerticalPunctuations: return .bool(false)
     case .kTrimUnfinishedReadingsOnCommit: return .bool(true)
     case .kAlwaysShowTooltipTextsHorizontally: return .bool(false)
@@ -728,6 +733,11 @@ nonisolated extension UserDef {
         shortTitle: "i18n:UserDef.kMixedAlphanumericalEnabled.shortTitle",
         description: "i18n:UserDef.kMixedAlphanumericalEnabled.description"
       )
+    case .kEnglishLexiconDetectionEnabled: return .init(
+        userDef: self,
+        shortTitle: "i18n:UserDef.kEnglishLexiconDetectionEnabled.shortTitle",
+        description: "i18n:UserDef.kEnglishLexiconDetectionEnabled.description"
+      )
     case .kCNS11643Enabled: return .init(
         userDef: self,
         shortTitle: "i18n:UserDef.kCNS11643Enabled.shortTitle"
@@ -935,6 +945,15 @@ nonisolated extension UserDef {
     case .kConsolidateContextOnCandidateSelection: return .init(
         userDef: self, shortTitle: "i18n:UserDef.kConsolidateContextOnCandidateSelection.shortTitle",
         description: "i18n:UserDef.kConsolidateContextOnCandidateSelection.description"
+      )
+    case .kPreferredRevolverForceLevel: return .init(
+        userDef: self, shortTitle: "i18n:UserDef.kPreferredRevolverForceLevel.shortTitle",
+        description: "i18n:UserDef.kPreferredRevolverForceLevel.description",
+        options: [
+          0: "i18n:UserDef.kPreferredRevolverForceLevel.option.0",
+          1: "i18n:UserDef.kPreferredRevolverForceLevel.option.1",
+          2: "i18n:UserDef.kPreferredRevolverForceLevel.option.2",
+        ]
       )
     case .kHardenVerticalPunctuations: return .init(
         userDef: self,

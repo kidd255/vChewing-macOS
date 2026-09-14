@@ -46,7 +46,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     // 若不提前攔截，Space 將返回 nil，無法走到注音確認路徑。
     // Shift+Space 在 non-empty 狀態下放棄注音處理，
     // 直接遞交 mixed buffer 內容 + ASCII 空格。
-    if input.isSpace, input.isShiftHold {
+    if input.isSpace, input.isShiftHeld {
       guard !handler.isConsideredEmptyForNow else { return nil }
       let chineseText = handler.committableDisplayText(sansReading: true)
       let asciiText = handler.mixedAlphanumericalBuffer + " "
@@ -57,7 +57,19 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     }
     if input.isSpace {
       guard !handler.mixedAlphanumericalBuffer.isEmpty else { return nil }
-      let shouldPreferASCIIWordOnSpace = shouldPreferASCIIWordPath(
+      // 解讀偏好記憶優先：使用者曾在候選窗手動互換過同一字母序列的解讀時，
+      // 直接以其偏好覆蓋啟發式與詞頻判斷。
+      let rememberedInterpretation: Bool? = {
+        let buffer = handler.mixedAlphanumericalBuffer
+        guard buffer.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil else {
+          return nil
+        }
+        return handler.currentLM.fetchInterpretationPreference(lettersKey: buffer)
+      }()
+      // 注意：零覆寫、可組成合法注音的英文詞（如 ai = ㄇㄛ）一律預設注音解讀，
+      // 以維護「所有注音讀音皆可輸入」的鐵律；欲以英文輸出時，
+      // 可透過候選窗互換一次，之後即由解讀偏好記憶直接呈現英文。
+      let shouldPreferASCIIWordOnSpace = rememberedInterpretation ?? shouldPreferASCIIWordPath(
         fullInput: handler.mixedAlphanumericalBuffer,
         minimumOverwriteCount: 1
       )
@@ -148,11 +160,25 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         let ucCount = buffer.unicodeScalars.filter { "A" ... "Z" ~= $0 }.count
         return hasLower && ucCount >= 2
       }()
+      // 整個 buffer 即為已知英文詞（詞頻表、使用者片語、或執行期已註冊）時，
+      // Space 確認應整詞入格，不得被 auto-split 撕裂：
+      // 注音文的單符詞條（如 ㄍ→ㄍ）會讓「尾字母＋空白（陰平）」被誤認為
+      // 合法注音後綴（例：iphone -> iphon + ㄍ）。
+      let wholeBufferIsKnownEnglishWord: Bool = {
+        guard rememberedInterpretation != false else { return false }
+        let buffer = handler.mixedAlphanumericalBuffer
+        guard buffer.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil else {
+          return false
+        }
+        if handler.currentLM.scoreOfEnglishWord(buffer) != nil { return true }
+        return handler.currentLM.hasUnigramsForFast(keyArray: [buffer.lowercased()])
+      }()
       // 當 buffer 較長（>= 5 字元）時，即使 shouldPreferASCIIWordOnSpace 為 true
       // 也嘗試 auto-split，以支援 hello你好 等長 ASCII prefix 的混輸情境。
-      if !shouldPreferASCIIWordOnSpace || twoCharPrefixIsPhonetic
-        || handler.mixedAlphanumericalBuffer.count >= 5
-        || bufferHasMultipleUppercaseAndLowercase {
+      if !wholeBufferIsKnownEnglishWord,
+         !shouldPreferASCIIWordOnSpace || twoCharPrefixIsPhonetic
+         || handler.mixedAlphanumericalBuffer.count >= 5
+         || bufferHasMultipleUppercaseAndLowercase {
         // 先嘗試無 word-like 限制的 auto-split（fallback），以正確保留常見雙字母前綴（如 ai）。
         // 若 fallback 失敗，再嘗試 word-like 限制，以支援 hello你好 類型混輸。
         if tryAutoSplitASCIIAndPhoneticSuffix(
@@ -193,9 +219,25 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         }
         return handled
       }
-      // composer 為空時：commit 已組字的中文（若有）+ ASCII buffer + 空白
+      // composer 為空、或詞頻判斷偏向英文時：
+      // 優先讓英文段落以「詞節點＋空白節點」入格（留在組字區、Enter 才送出），
+      // 使後續的候選窗修正與選字學習可以作用於該段落。
+      if handler.insertEnglishSegmentIntoAssembler(
+        handler.mixedAlphanumericalBuffer, appendSpaceNode: true
+      ) {
+        handler.composer.clear()
+        handler.mixedAlphanumericalBuffer.removeAll()
+        let textToCommit = handler.commitOverflownComposition
+        var inputting = handler.generateStateOfInputting()
+        inputting.textToCommit = textToCommit
+        session.switchState(inputting)
+        return true
+      }
+      // 回退路徑（英文詞頻功能未啟用、或段落不符合英文 key 正規形式）：
+      // commit 已組字的中文（若有）+ ASCII buffer + 空白。
       let chineseText = handler.committableDisplayText(sansReading: true)
       let asciiText = handler.mixedAlphanumericalBuffer + " "
+      handler.composer.clear()
       handler.mixedAlphanumericalBuffer.removeAll()
       session.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
       return true
@@ -236,7 +278,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     let shouldForceByBufferContext =
       (bufferHasASCIIAlnum || bufferContainsNonPhoneticKey) && !isBaseInputPhoneticKey
     let forceASCIIPunctuationPath =
-      isASCIIPunctuation && (input.isShiftHold || shouldForceByBufferContext)
+      isASCIIPunctuation && (input.isShiftHeld || shouldForceByBufferContext)
 
     var inputText: String
     switch (isUppercaseLetter, forceASCIIPunctuationPath) {
@@ -249,7 +291,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     let isPhoneticKeyRaw = handler.composer.inputValidityCheck(charStr: inputText)
     // 摁 Shift 敲入的 ASCII 不得被記入注音輸入。
     // 當 Shift 被按住且輸出為 ASCII 可列印字元時，強制視為 ASCII 路徑。
-    let isShiftASCII = input.isShiftHold && visibleInputText.range(of: "^[ -~]$", options: .regularExpression) != nil
+    let isShiftASCII = input.isShiftHeld && visibleInputText.range(of: "^[ -~]$", options: .regularExpression) != nil
 
     // 若當前鍵（含修飾鍵）在標點詞庫有可用項，
     // 視為 CJK 標點輸入，優先回到既有標點管線處理。
@@ -257,7 +299,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     // 僅 Shift+? 需強制保留 ASCII 語義，不回到 CJK 標點管線。
     // 其餘 Shift 標點（例如 Shift+` 的 ~）仍需維持既有 CJK 標點查詢能力。
     let punctuationQueryStrings = handler.punctuationQueryStrings(input: input)
-    let isShiftQuestionMark = input.isShiftHold && ["?", "？"].contains(visibleInputText)
+    let isShiftQuestionMark = input.isShiftHeld && ["?", "？"].contains(visibleInputText)
     let matchesCJKPunctuation = !isShiftQuestionMark && isPunctuationChar
       && !isPhoneticKeyRaw && (punctuationQueryStrings?.contains {
         handler.currentLM.hasUnigramsFor(keyArray: [$0])
@@ -273,7 +315,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       return nil
     }
 
-    guard !input.isControlHold, !input.isOptionHold, !input.isCommandHold else { return nil }
+    guard !input.isControlHeld, !input.isOptionHeld, !input.isCommandHeld else { return nil }
     // 移除對空 buffer 的 Shift+大寫字母提前返回，改由下方統一處理（保留大寫）。
     let isPhoneticKey = (forceASCIIPunctuationPath || isShiftASCII) ? false : isPhoneticKeyRaw
     let isASCIIPrintable = inputText.range(of: "^[ -~]$", options: .regularExpression) != nil
@@ -559,6 +601,17 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     //   使「5k4」等純注音輸入仍可正確以整段注音路徑處理。
     let validCandidates = candidateByReadingKey.values.filter { candidate in
       if blockedPrefixLength > 0 {
+        // 當開頭有被阻斷鍵（聲調數字或大寫字母）且後綴全為 ASCII 數字時，
+        // 整段輸入極可能為純數字序列（如 IP 位址 192.168.100.1），不應拆分。
+        // 此狀況特別影響倚天傳統佈局：1-4 為聲調鍵、7-9/0 為韻母鍵，
+        // 導致如 192 被拆為 1(˙) + 92(ㄣˊ=嗯)。
+        let suffixStr = String(fullInput.suffix(candidate.suffixLength))
+        let suffixIsPureDigits = suffixStr.unicodeScalars.allSatisfy {
+          $0.isASCII && CharacterSet.decimalDigits.contains($0)
+        }
+        if suffixIsPureDigits {
+          return false
+        }
         return candidate.prefixText.count >= blockedPrefixLength
       }
       let hasASCIILetter = candidate.prefixText.range(
@@ -702,6 +755,15 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       return nil
     }
 
+    // 英文詞頻功能開啟時，「空白（陰平）結尾」的後綴屬於推測性切分，
+    // 必須是真實的國語音節：否則注音文的單符條目（如 ㄍ→ㄍ）會讓任意
+    // 英文尾字母被誤切（例：iphone -> iphon + ㄍ）。
+    // 明確敲聲調鍵的後綴、或功能未開啟時（注音文既有輸入路徑）不在此限。
+    if suffixEndsWithSpace,
+       handler.currentLM.config.isEnglishWordsEnabled,
+       !handler.currentLM.isRealSyllableReading(readingKey) {
+      return nil
+    }
     let hasFast = handler.currentLM.hasUnigramsForFast(keyArray: [readingKey])
     let unigrams = handler.currentLM.unigramsFor(keyArray: [readingKey])
     // Word-like 情境維持 fast-path 限制，避免 digit-leading 後綴意外勝出；
@@ -729,6 +791,29 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     session: Session
   )
     -> Bool {
+    let prefixText = selectedCandidate.prefixText
+
+    // 英文節點入格路徑：ASCII 前綴與注音後綴同存於組字區、
+    // 已組字的中文也毋須先行遞交，全句直至使用者遞交。
+    if !inputInvalid, handler.insertEnglishSegmentIntoAssembler(prefixText) {
+      guard (try? handler.assembler.insertKey(selectedCandidate.readingKey)) != nil else {
+        errorCallback("3CF278C9-D: 得檢查對應的語言模組的 hasUnigramsFor() 是否有誤判之情形。")
+        return true
+      }
+      let overflowText = handler.commitOverflownComposition
+      handler.retrievePOMSuggestions(apply: true)
+      handler.composer.clear()
+      handler.mixedAlphanumericalBuffer.removeAll()
+
+      var inputting = handler.generateStateOfInputting()
+      inputting.textToCommit = overflowText
+      session.switchState(inputting)
+      handler.handleTypewriterSCPCTasks()
+      return true
+    }
+
+    // 回退路徑（英文詞頻功能未啟用、或前綴不符合英文 key 正規形式）：
+    // 先遞交已組字的中文與 ASCII 前綴，再插入注音後綴。
     let priorChineseText = handler.committableDisplayText(sansReading: true)
     let priorChineseKeyCount = handler.assembler.length
 
@@ -745,7 +830,6 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       return true
     }
 
-    let prefixText = selectedCandidate.prefixText
     let overflowText = handler.commitOverflownComposition
     handler.retrievePOMSuggestions(apply: true)
     handler.composer.clear()
@@ -799,7 +883,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
 
   private func resolveVisibleInputText(_ input: some InputSignalProtocol) -> String {
     let transformedInputText = input.text.applyingTransformFW2HW(reverse: false)
-    guard input.isShiftHold else { return transformedInputText }
+    guard input.isShiftHeld else { return transformedInputText }
 
     let transformedInputTextIgnoringModifiers = (input.inputTextIgnoringModifiers ?? input.text)
       .applyingTransformFW2HW(reverse: false)
@@ -817,9 +901,9 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
   }
 
   private func resolveLiteralASCIIMainAreaText(_ input: some InputSignalProtocol) -> String? {
-    guard input.isOptionHold,
-          !input.isControlHold,
-          !input.isCommandHold,
+    guard input.isOptionHeld,
+          !input.isControlHeld,
+          !input.isCommandHeld,
           !input.isSymbolMenuPhysicalKey
     else {
       return nil
@@ -829,7 +913,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       return nil
     }
 
-    let literalASCII = (input.isShiftHold ? mappedTuple.1 : mappedTuple.0)
+    let literalASCII = (input.isShiftHeld ? mappedTuple.1 : mappedTuple.0)
       .applyingTransformFW2HW(reverse: false)
     guard literalASCII.range(of: "^[ -~]$", options: .regularExpression) != nil else {
       return nil

@@ -180,6 +180,9 @@ public final class PrefMgr: PrefMgrProtocol, Sendable {
   @AppProperty(userDef: .kConsolidateContextOnCandidateSelection)
   public var consolidateContextOnCandidateSelection: Bool
 
+  @AppProperty(userDef: .kPreferredRevolverForceLevel)
+  public var preferredRevolverForceLevel: Int
+
   @AppProperty(userDef: .kHardenVerticalPunctuations)
   public var hardenVerticalPunctuations: Bool
 
@@ -324,7 +327,14 @@ public final class PrefMgr: PrefMgrProtocol, Sendable {
   public var usingHotKeyInputMode: Bool
 
   @AppProperty(userDef: .kMixedAlphanumericalEnabled)
-  public var mixedAlphanumericalEnabled: Bool
+  public var mixedAlphanumericalEnabled: Bool {
+    didSet { didAskForSyncingLMPrefs?() }
+  }
+
+  @AppProperty(userDef: .kEnglishLexiconDetectionEnabled)
+  public var englishLexiconDetectionEnabled: Bool {
+    didSet { didAskForSyncingLMPrefs?() }
+  }
 
   @AppProperty(userDef: .kUserPhrasesDatabaseBypassed)
   public var userPhrasesDatabaseBypassed: Bool {
@@ -484,6 +494,9 @@ extension PrefMgr {
     }
     if ![0, 1, 2].contains(candidateStateJKHLBehavior) {
       candidateStateJKHLBehavior = 0
+    }
+    if ![0, 1, 2].contains(preferredRevolverForceLevel) {
+      preferredRevolverForceLevel = 2
     }
     if ![0, 1, 2].contains(spaceKeyBehaviorAgainstICB) {
       spaceKeyBehaviorAgainstICB = 1

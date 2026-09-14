@@ -38,7 +38,11 @@ nonisolated public struct UserPhraseInsertable: Hashable {
   }
 
   public var isValid: Bool {
-    !keyArray.isEmpty && keyArray.filter(\.isEmpty).isEmpty && !value.isEmpty
+    guard !keyArray.isEmpty, !value.isEmpty else { return false }
+    // 空白是使用者片語檔案的欄位分隔符：值或 key 含空白會破壞檔案格式
+    // （例如標記範圍誤含英文詞後的空白節點時）。
+    guard !value.contains(where: \.isWhitespace) else { return false }
+    return keyArray.allSatisfy { !$0.isEmpty && !$0.contains(where: \.isWhitespace) }
   }
 
   public var isSingleCharReadingPair: Bool {

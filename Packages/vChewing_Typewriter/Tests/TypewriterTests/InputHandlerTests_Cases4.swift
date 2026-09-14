@@ -54,6 +54,11 @@ extension InputHandlerTests {
     }
 
     testHandler.prefs.mixedAlphanumericalEnabled = true
+    // 前綴變體檢驗「ASCII 前綴須被遞交」的舊語義；英文詞頻功能會讓前綴
+    // 以節點形式留在組字區（新語義，由 IH44x～IH47x 測試組覆蓋）。
+    // 無前綴掃描則刻意啟用英文詞頻功能，
+    // 以驗證「所有注音讀音皆可輸入」的鐵律在功能開啟時依然成立。
+    testHandler.prefs.englishLexiconDetectionEnabled = thePrefix.isEmpty
     // Disable Perceptor for performance concerns.
     testHandler.prefs.fetchSuggestionsFromPerceptionOverrideModel = false
     // 設定 keyboard parser 以匹配指定的 Tekkon 注音排列。
@@ -896,9 +901,9 @@ extension InputHandlerTests {
 
     typeSentence("abc")
 
-    #expect(event.isOptionHold)
+    #expect(event.isOptionHeld)
     if s.isOptionShift {
-      #expect(event.isShiftHold)
+      #expect(event.isShiftHeld)
     }
     if s.id == "IH420B" {
       #expect(event.isMainAreaNumKey)
@@ -1127,7 +1132,7 @@ extension InputHandlerTests {
       charsSansModifiers: "/",
       keyCode: 44
     ).asEvent
-    #expect(shiftSlash.isShiftHold)
+    #expect(shiftSlash.isShiftHeld)
     #expect(shiftSlash.text == "/")
     #expect(shiftSlash.inputTextIgnoringModifiers == "/")
 
@@ -1302,7 +1307,429 @@ extension InputHandlerTests {
     #expect(testHandler.assembler.actualKeys.last == "ㄇㄛ", "Reading should be ㄇㄛ")
   }
 
+  // MARK: - Group E — English Lexicon-Assisted Detection (IH440+)
+
+  /// 零覆寫、可組成合法注音的英文詞（如 ai = ㄇㄛ）一律預設注音解讀
+  /// （維護「所有讀音皆可輸入」的鐵律），同時候選窗提供英文原文互換候選。
+  @Test
+  func test_IH440_MixedEnglishLexicon_ValidSyllableDefaultsToPhonetic() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ")
+
+    #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ"])
+    #expect(testHandler.generateStateOfInputting().displayedText == "摸")
+    // 候選窗應提供英文原文互換候選。
+    let candidates = testHandler.generateArrayOfCandidates()
+    #expect(candidates.contains { $0.keyArray == ["ai"] && $0.value == "ai" })
+  }
+
+  /// kill-switch：英文詞頻偵測偏好關閉時，行為與既有版本一致，
+  /// 且候選窗不提供任何英文互換候選。
+  @Test
+  func test_IH441_MixedEnglishLexicon_KillSwitchDisablesFeature() throws {
+    let (testHandler, testSession) = try prepareMixedModeHandler()
+    testHandler.prefs.englishLexiconDetectionEnabled = false
+    loadEnglishWordsDataSynchronously()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ai ")
+
+    #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
+    #expect(!testSession.recentCommissions.joined().contains("ai"))
+    let candidates = testHandler.generateArrayOfCandidates()
+    #expect(!candidates.contains { $0.keyArray == ["ai"] })
+  }
+
+  /// 詞頻表查無此詞的零覆寫序列（如 ru = ㄐㄧ）不受影響，仍走注音路徑。
+  @Test
+  func test_IH442_MixedEnglishLexicon_NonWordStaysPhonetic() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("ru ")
+
+    #expect(testHandler.mixedAlphanumericalBuffer.isEmpty)
+    #expect(!testSession.recentCommissions.joined().contains("ru"))
+  }
+
+  /// 連續混打（免空白鍵）：auto-split 的 ASCII 前綴應以英文節點入格，
+  /// 與注音後綴同存於組字區，Enter 一次送出全句。
+  @Test
+  func test_IH450_MixedEnglishLexicon_AutoSplitPrefixEntersGrid() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄨㄟˊ 為 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("aijo6")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["ai", "ㄨㄟˊ"])
+
+    #expect(testHandler.triageInput(event: KBEvent.KeyEventData.dataEnterReturn.asEvent))
+    #expect(testSession.recentCommissions.joined() == "ai為")
+    #expect(testHandler.assembler.length == 0)
+  }
+
+  /// 英文詞連打：空白節點使詞距得以保留（以大寫開頭的 This 為例，
+  /// 大寫字母明確代表 ASCII 意圖）。
+  @Test
+  func test_IH451_MixedEnglishLexicon_ConsecutiveEnglishWordsKeepSpacing() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("This This ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["this", " ", "this", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "This This ")
+  }
+
+  /// BackSpace 於英文節點上應「重開緩衝、逐字母回退」，而非整詞消失。
+  @Test
+  func test_IH452_MixedEnglishLexicon_BackSpaceReopensEnglishNode() throws {
+    let (testHandler, _) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("This ")
+    #expect(testHandler.assembler.actualKeys == ["this", " "])
+
+    let bkspEvent = KBEvent.KeyEventData(chars: "", keyCode: KeyCode.kBackSpace.rawValue).asEvent
+    // 第一次 BackSpace：刪除空白節點。
+    #expect(testHandler.triageInput(event: bkspEvent))
+    #expect(testHandler.assembler.actualKeys == ["this"])
+    // 第二次 BackSpace：英文節點重開為緩衝、去尾一字母。
+    #expect(testHandler.triageInput(event: bkspEvent))
+    #expect(testHandler.assembler.length == 0)
+    #expect(testHandler.mixedAlphanumericalBuffer == "Thi")
+  }
+
+  /// 大小寫如實保留：This 應以原樣入格。
+  @Test
+  func test_IH453_MixedEnglishLexicon_AsTypedCasePreserved() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    defer {
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("This ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["this", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "This ")
+  }
+
+  // MARK: - Group F — Cross-Interpretation Swap via Candidate Window (IH460+)
+
+  /// 游標在英文節點上時，候選清單應包含大小寫變體與「注音重解讀」候選。
+  /// （英文節點由解讀偏好記憶產生，對應使用者曾手動互換過的情境。）
+  @Test
+  func test_IH460_MixedEnglishLexicon_EnglishNodeOffersPhoneticCandidates() throws {
+    let (testHandler, _) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    testHandler.currentLM.memorizeInterpretationPreference(lettersKey: "ai", prefersEnglish: true)
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    testHandler.assembler.cursor = 1 // 游標移到英文節點之後。
+
+    let candidates = testHandler.generateArrayOfCandidates()
+    let values = candidates.map(\.value)
+    #expect(values.contains("ai"))
+    #expect(values.contains("Ai")) // 大小寫變體。
+    // 注音重解讀候選（keyArray 為讀音、value 為中文）。
+    #expect(candidates.contains { $0.keyArray == ["ㄇㄛ"] && $0.value == "摸" })
+  }
+
+  /// 在英文節點上選擇「注音重解讀」候選後，該節點應就地換為注音節點。
+  @Test
+  func test_IH461_MixedEnglishLexicon_ApplyPhoneticSwapOnEnglishNode() throws {
+    let (testHandler, _) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    testHandler.currentLM.memorizeInterpretationPreference(lettersKey: "ai", prefersEnglish: true)
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    testHandler.assembler.cursor = 1
+
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ㄇㄛ"], value: "摸"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "摸 ")
+  }
+
+  /// 游標在「陰平單讀音」的中文節點上、且其反查鍵序為已知英文詞時，
+  /// 候選清單應包含英文原文候選。
+  @Test
+  func test_IH462_MixedEnglishLexicon_PhoneticNodeOffersEnglishCandidates() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    #expect(throws: Never.self) { try testHandler.assembler.insertKey("ㄇㄛ") }
+    testSession.switchState(testHandler.generateStateOfInputting())
+
+    let candidates = testHandler.generateArrayOfCandidates()
+    let englishSwap = candidates.first { $0.keyArray == ["ai"] && $0.value == "ai" }
+    #expect(englishSwap != nil)
+  }
+
+  /// 在中文節點上選擇英文原文候選後，該節點應就地換為英文節點。
+  @Test
+  func test_IH463_MixedEnglishLexicon_ApplyEnglishSwapOnPhoneticNode() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    #expect(throws: Never.self) { try testHandler.assembler.insertKey("ㄇㄛ") }
+    testSession.switchState(testHandler.generateStateOfInputting())
+
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ai"], value: "ai"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+
+    #expect(testHandler.assembler.actualKeys == ["ai"])
+    #expect(testHandler.generateStateOfInputting().displayedText == "ai")
+  }
+
+  /// 帶聲調的讀音（非陰平）不得提供英文互換候選：
+  /// 使用者實際鍵入含聲調鍵，該鍵序不可能是英文詞。
+  @Test
+  func test_IH464_MixedEnglishLexicon_TonedReadingsOfferNoEnglishSwap() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄋㄧˇ 你 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    #expect(throws: Never.self) { try testHandler.assembler.insertKey("ㄋㄧˇ") }
+    testSession.switchState(testHandler.generateStateOfInputting())
+
+    let candidates = testHandler.generateArrayOfCandidates()
+    let englishSwap = candidates.first { $0.keyArray == ["su"] }
+    #expect(englishSwap == nil)
+  }
+
+  // MARK: - Group G — CN/EN Interpretation Preference Learning (IH470+)
+
+  /// 預設注音解讀下，使用者把中文節點互換為英文原文後，
+  /// 同一字母序列的下一次輸入應直接以英文解讀呈現（PRD UC-5）。
+  @Test
+  func test_IH470_MixedEnglishLexicon_SwapToEnglishIsRemembered() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    // 第一輪：預設注音解讀。
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ"])
+    // 使用者手動互換為英文原文。
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ai"], value: "ai"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+    #expect(testHandler.assembler.actualKeys == ["ai"])
+
+    // 第二輪：同一字母序列應直接走英文入格路徑。
+    testHandler.clear()
+    testSession.resetInputHandler(forceComposerCleanup: true)
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    #expect(testHandler.generateStateOfInputting().displayedText == "ai ")
+  }
+
+  /// 已學得英文偏好後，使用者再把英文節點互換回注音解讀，
+  /// 偏好應隨之翻轉（學習可雙向修正）。
+  @Test
+  func test_IH471_MixedEnglishLexicon_SwapToPhoneticFlipsPreferenceBack() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
+    defer {
+      cleanup()
+      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    // 已學得英文偏好。
+    testHandler.currentLM.memorizeInterpretationPreference(lettersKey: "ai", prefersEnglish: true)
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ai", " "])
+    testHandler.assembler.cursor = 1
+    // 使用者手動換回注音解讀。
+    testHandler.consolidateNode(
+      candidate: (keyArray: ["ㄇㄛ"], value: "摸"),
+      respectCursorPushing: false,
+      explicitlyChosen: true
+    )
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ", " "])
+
+    // 下一次輸入應回到注音解讀。
+    testHandler.clear()
+    testSession.resetInputHandler(forceComposerCleanup: true)
+    typeSentence("ai ")
+    #expect(testHandler.assembler.actualKeys == ["ㄇㄛ"])
+    #expect(testHandler.generateStateOfInputting().displayedText == "摸")
+  }
+
+  // MARK: - Group H — Whole-Word Protection on Space (IH480+)
+
+  /// 整個 buffer 是已知英文詞（此處為使用者片語詞條）時，Space 確認不得被
+  /// auto-split 撕裂（如 iphone -> iphon + ㄍ，肇因於注音文單符詞條
+  /// 讓「尾字母＋空白（陰平）」被誤認為合法注音後綴）。
+  @Test
+  func test_IH480_MixedEnglishLexicon_KnownWholeWordNotTornBySpaceAutoSplit() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    // 模擬原廠注音文的單符詞條（ㄍ→ㄍ），這是實機上讓 auto-split 誤判的元凶。
+    let cleanup = injectTemporaryGrams(testHandler, "ㄍ ㄍ -1")
+    testHandler.currentLM.lmUserPhrases.replaceData(textData: "iPhone iphone -3.0\n")
+    defer {
+      cleanup()
+      testHandler.currentLM.lmUserPhrases.clear()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("iphone ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["iphone", " "])
+    // 候選窗（游標在英文節點上）應可見使用者片語的自訂形。
+    testHandler.assembler.cursor = 1
+    let candidates = testHandler.generateArrayOfCandidates()
+    #expect(candidates.contains { $0.value == "iPhone" })
+  }
+
+  /// 整段 buffer 不是英文詞時（英文詞＋注音混打），Space 確認仍應正常切分。
+  @Test
+  func test_IH481_MixedEnglishLexicon_MixedBufferStillSplitsOnSpace() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    let cleanup = injectTemporaryGrams(testHandler, "ㄨㄛ 我 -1")
+    defer {
+      cleanup()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("helloji ")
+
+    #expect(testSession.recentCommissions.joined().isEmpty)
+    #expect(testHandler.assembler.actualKeys == ["hello", "\u{3128}\u{311B}"])
+  }
+
+  // MARK: - Group I — Marking-Mode User Phrase Addition on English Nodes (IH490+)
+
+  /// 標記英文節點加詞：標記範圍跨過「英文節點＋空白節點」時，
+  /// KV 推導應修剪空白節點、長度有效性應成立，使 Enter 加詞可用。
+  @Test
+  func test_IH490_MixedEnglishLexicon_MarkingEnglishNodeYieldsCleanKVPair() throws {
+    let (testHandler, testSession) = try prepareEnglishLexiconMixedHandler()
+    testHandler.currentLM.lmUserPhrases.replaceData(textData: "iPhone iphone -3.0\n")
+    defer {
+      testHandler.currentLM.lmUserPhrases.clear()
+      LMAssembly.LMInstantiator.disconnectEnglishWordsData()
+      testHandler.clear()
+    }
+
+    typeSentence("iphone ")
+    #expect(testHandler.assembler.actualKeys == ["iphone", " "])
+
+    // Shift+Left 兩次：跨過空白節點與英文節點，進入標記狀態。
+    var arrLeftEvent = KBEvent.KeyEventData.dataArrowLeft
+    arrLeftEvent.flags.insert(.shift)
+    #expect(testHandler.triageInput(event: arrLeftEvent.asEvent))
+    #expect(testHandler.triageInput(event: arrLeftEvent.asEvent))
+    #expect(testSession.state.type == .ofMarking)
+
+    // 空白節點應被修剪；value 為該節點目前顯示的自訂形（iPhone）。
+    let kvPair = testSession.state.data.userPhraseKVPair
+    #expect(kvPair.keyArray == ["iphone"])
+    #expect(kvPair.value == "iPhone")
+    #expect(testSession.state.data.isMarkedLengthValid)
+  }
+
   // MARK: - Fileprivate Helpers.
+
+  /// 同步載入英文詞頻資料（套件內建資源），供測試使用。
+  fileprivate func loadEnglishWordsDataSynchronously() {
+    let originalAsyncLoading = LMAssembly.LMInstantiator.asyncLoadingUserData
+    LMAssembly.LMInstantiator.asyncLoadingUserData = false
+    defer { LMAssembly.LMInstantiator.asyncLoadingUserData = originalAsyncLoading }
+    LMAssembly.LMInstantiator.loadEnglishWordsData()
+  }
+
+  /// 準備啟用了英文詞頻資料的混輸測試環境。
+  fileprivate func prepareEnglishLexiconMixedHandler() throws
+    -> (handler: MockInputHandler, session: MockSession) {
+    let prepared = try prepareMixedModeHandler()
+    // triageInput 每個按鍵都會 syncPrefs()，故偏好與 config 必須同步設定。
+    prepared.handler.prefs.englishLexiconDetectionEnabled = true
+    loadEnglishWordsDataSynchronously()
+    prepared.handler.currentLM.setOptions { config in
+      config.isEnglishWordsEnabled = true
+    }
+    return prepared
+  }
 
   fileprivate func prepareMixedModeHandler() throws -> (handler: MockInputHandler, session: MockSession) {
     guard let testHandler, let testSession else {
@@ -1313,6 +1740,10 @@ extension InputHandlerTests {
     testHandler.clear()
     testSession.resetInputHandler(forceComposerCleanup: true)
     testHandler.prefs.mixedAlphanumericalEnabled = true
+    // 本 helper 檢驗混輸模式的舊語義（ASCII 段落直接遞交）；
+    // 英文詞頻功能的新語義（英文節點入格）由 prepareEnglishLexiconMixedHandler
+    // 與 IH44x～IH47x 測試組覆蓋。
+    testHandler.prefs.englishLexiconDetectionEnabled = false
     return (testHandler, testSession)
   }
 
@@ -1428,6 +1859,53 @@ extension InputHandlerTests {
     #expect(
       !testHandler.triageInput(event: optSemicolonHW),
       "Option+; in half-width mode should pass through (no _half_alt_punctuation_ entry)"
+    )
+  }
+
+  // MARK: - ETen Pure-Digit Sequence Stays ASCII
+
+  /// 倚天傳統佈局下，1-4 為聲調鍵、7-9/0 為韻母鍵，
+  /// 導致純數字序列（如 IP 位址 192.168.100.1）被 auto-split 誤拆為
+  /// 「聲調數字前綴 + 純數字注音後綴」（如 1 + 92=ㄣˊ=嗯）。
+  /// 修復後，開頭有被阻斷鍵且後綴全為 ASCII 數字時不拆分。
+  @Test(arguments: [
+    ("Dachen", Tekkon.MandarinParser.ofDachen, KeyboardParser.ofStandard.rawValue),
+    ("ETen", Tekkon.MandarinParser.ofETen, KeyboardParser.ofETen.rawValue),
+  ])
+  func test_IH433_PureDigitSequenceStaysASCII(
+    _ label: String,
+    _ mandarinParser: Tekkon.MandarinParser,
+    _ keyboardParserRaw: Int
+  ) throws {
+    let (testHandler, testSession) = try prepareMixedModeHandler()
+    testHandler.prefs.keyboardParser = keyboardParserRaw
+    testHandler.composer.ensureParser(arrange: mandarinParser)
+    defer { testHandler.clear() }
+
+    // 不注入任何臨時辭典條目，模擬真實使用環境。
+    // 輸入 IP 位址，期望整段保持為 ASCII，不被拆分為注音。
+    typeSentence("192.168.100.1")
+
+    // mixed buffer 應保留完整 ASCII 序列。
+    #expect(
+      testHandler.mixedAlphanumericalBuffer == "192.168.100.1",
+      "\(label): expected buffer to stay ASCII '192.168.100.1', got '\(testHandler.mixedAlphanumericalBuffer)'"
+    )
+    // 不應有任何中文被提交或殘留在 assembler。
+    #expect(
+      testSession.recentCommissions.isEmpty,
+      "\(label): should not commit any Chinese text, got \(testSession.recentCommissions)"
+    )
+    #expect(
+      testHandler.assembler.isEmpty,
+      "\(label): assembler should be empty, got \(testHandler.assembler.actualKeys)"
+    )
+
+    // 按 Enter 提交 ASCII 序列。
+    #expect(testHandler.triageInput(event: KBEvent.KeyEventData.dataEnterReturn.asEvent))
+    #expect(
+      testSession.recentCommissions.joined() == "192.168.100.1",
+      "\(label): Enter should commit ASCII '192.168.100.1', got \(testSession.recentCommissions.joined())"
     )
   }
 }

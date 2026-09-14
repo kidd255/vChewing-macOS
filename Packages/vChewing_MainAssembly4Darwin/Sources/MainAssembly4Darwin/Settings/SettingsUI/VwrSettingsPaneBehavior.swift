@@ -28,10 +28,12 @@ public struct VwrSettingsPaneBehavior: View {
 
       Section {
         UserDef.kMixedAlphanumericalEnabled.renderUI()
+        UserDef.kEnglishLexiconDetectionEnabled.renderUI()
       }
 
       Section {
         UserDef.kSpaceKeyBehaviorAgainstICB.renderUI()
+        UserDef.kPreferredRevolverForceLevel.renderUI()
         UserDef.kEscToCleanInputBuffer.renderUI()
         UserDef.kAlsoConfirmAssociatedCandidatesByEnter.renderUI()
         UserDef.kSpecifyShiftBackSpaceKeyBehavior.renderUI()

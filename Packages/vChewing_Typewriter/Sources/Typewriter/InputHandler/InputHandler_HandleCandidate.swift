@@ -59,7 +59,7 @@ extension InputHandlerProtocol {
           if handled { return true }
         }
         var updated = true
-        let reverseTrigger = input.isShiftHold || input.isOptionHold
+        let reverseTrigger = input.isHoldingAny([.shift, .option])
         updated = reverseTrigger ? ctlCandidate.showPreviousLine() : ctlCandidate.showNextLine()
         if !updated { errorCallback?("66F3477B") }
         return true
@@ -78,16 +78,22 @@ extension InputHandlerProtocol {
       let isFilter = input.isDelete || input.isBackSpace
       if !(0 ..< candidates.count).contains(ctlCandidate.highlightedIndex) { break manipulator }
       if !prefs.allowRescoringSingleKanjiCandidates || isFilter {
-        if candidates[highlightedIndex].keyArray.count < 2 || candidates[highlightedIndex].value
-          .count < 2 {
+        let highlightedPair = candidates[highlightedIndex]
+        // 英文節點候選（單鍵、字母 key；注音／英文混合輸入模式）以「詞」
+        // 為單位，不受單漢字保護規則限制。
+        let isEnglishWordPair = highlightedPair.keyArray.count == 1
+          && isEnglishSingleNodeKey(highlightedPair.keyArray.first ?? "")
+          && highlightedPair.value.count >= 2
+        if !isEnglishWordPair,
+           highlightedPair.keyArray.count < 2 || highlightedPair.value.count < 2 {
           break manipulator
         }
       }
       let action: CandidateContextMenuAction? = switch input.commonKeyModifierFlags {
       case [.option, .command] where input.keyCode == 27: .toNerf // 減號鍵
       case [.option, .command] where input.keyCode == 24: .toBoost // 英數鍵盤的等號加號鍵；JIS 鍵盤的 ^ 號鍵。
-      case _ where input.isOptionHold && input.isCommandHold && input.isDelete: .toFilter
-      case _ where input.isOptionHold && input.isCommandHold && input.isBackSpace: .toFilter
+      case _ where input.isHoldingAll([.option, .command]) && input.isDelete: .toFilter
+      case _ where input.isHoldingAll([.option, .command]) && input.isBackSpace: .toFilter
       default: nil
       }
       guard let action else { break manipulator }
@@ -143,7 +149,7 @@ extension InputHandlerProtocol {
       switch keyCodeType {
       case .kCarriageReturn, .kLineFeed:
         if state.type == .ofAssociates,
-           !(input.isShiftHold || prefs.alsoConfirmAssociatedCandidatesByEnter) {
+           !(input.isShiftHeld || prefs.alsoConfirmAssociatedCandidatesByEnter) {
           session.switchState(State.ofAbortion())
           return true
         }
@@ -151,7 +157,7 @@ extension InputHandlerProtocol {
         let handleAssociates: Bool = [
           !prefs.useSCPCTypingMode,
           prefs.associatedPhrasesEnabled,
-          assembler.isCursorAtEdge(direction: .front),
+          assembler.isCursorAtAssemblerEdge(direction: .front),
         ].reduce(true) { $0 && $1 }
         confirmHighlightedCandidate()
         // 關聯詞語。
@@ -171,12 +177,12 @@ extension InputHandlerProtocol {
         let updated: Bool =
           prefs.specifyShiftTabKeyBehavior
             ? (
-              input.isShiftHold
+              input.isShiftHeld
                 ? ctlCandidate.showPreviousLine()
                 : ctlCandidate.showNextLine()
             )
             : (
-              input.isShiftHold
+              input.isShiftHeld
                 ? ctlCandidate.highlightPreviousCandidate()
                 : ctlCandidate.highlightNextCandidate()
             )
@@ -193,12 +199,12 @@ extension InputHandlerProtocol {
         let updated: Bool =
           effectiveSpecifyShift
             ? (
-              input.isShiftHold
+              input.isShiftHeld
                 ? ctlCandidate.highlightNextCandidate()
                 : ctlCandidate.showNextLine()
             )
             : (
-              input.isShiftHold
+              input.isShiftHeld
                 ? ctlCandidate.showNextLine()
                 : ctlCandidate.highlightNextCandidate()
             )
@@ -286,7 +292,7 @@ extension InputHandlerProtocol {
 
     // MARK: 關聯詞語處理 (Associated Phrases) 以及標準選字處理
 
-    if state.type == .ofAssociates, !input.isShiftHold { return false }
+    if state.type == .ofAssociates, !input.isShiftHeld { return false }
 
     var index: Int?
     var shaltShiftHold = [.ofAssociates].contains(state.type)
