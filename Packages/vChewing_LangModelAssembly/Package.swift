@@ -17,6 +17,7 @@ let package = Package(
     ),
   ],
   dependencies: [
+    .package(path: "../CSQLite3Lib"),
     .package(path: "../RMJay_LineReader"),
     .package(path: "../vChewing_Homa"),
     .package(path: "../vChewing_Shared"),
@@ -40,6 +41,7 @@ let package = Package(
       name: "LangModelAssembly",
       dependencies: [
         "TrieKit",
+        .product(name: "CSQLite3Lib", package: "CSQLite3Lib"),
         .product(name: "LineReader", package: "RMJay_LineReader"),
         .product(name: "Homa", package: "vChewing_Homa"),
         .product(name: "Shared", package: "vChewing_Shared"),

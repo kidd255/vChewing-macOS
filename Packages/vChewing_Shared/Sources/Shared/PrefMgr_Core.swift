@@ -336,6 +336,11 @@ public final class PrefMgr: PrefMgrProtocol, Sendable {
     didSet { didAskForSyncingLMPrefs?() }
   }
 
+  @AppProperty(userDef: .kExternalLexiconEnabled)
+  public var externalLexiconEnabled: Bool {
+    didSet { didAskForSyncingLMPrefs?() }
+  }
+
   @AppProperty(userDef: .kUserPhrasesDatabaseBypassed)
   public var userPhrasesDatabaseBypassed: Bool {
     didSet { didAskForSyncingLMPrefs?() }
