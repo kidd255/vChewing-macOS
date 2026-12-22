@@ -232,3 +232,6 @@ __pycache__/
 DataCompiler/dataCompiler.exe
 .vscode/launch.json
 [Tt]mp
+
+# 外部辭典（第三方廠商內容轉換而來，不得簽入版控）
+Packages/vChewing_LangModelAssembly/Sources/LangModelAssembly/Resources/*.sqlite

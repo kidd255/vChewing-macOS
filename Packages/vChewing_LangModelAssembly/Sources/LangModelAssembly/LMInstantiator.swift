@@ -68,6 +68,9 @@ extension LMAssembly {
       /// 是否啟用英文詞頻資料（注音／英文混合輸入模式所需）。
       public var isEnglishWordsEnabled = false
 
+      /// 是否啟用外部辭典（由第三方辭典轉換而來的補充詞庫）。
+      public var isExternalLexiconEnabled = false
+
       public var partialMatchEnabled = false
       public var filterNonCNSReadings = false
       public var filterFactoryKanjisOfNonCurrentInputMode = false
@@ -241,6 +244,11 @@ extension LMAssembly {
       // 英文詞頻資料採懶載入：功能開啟後首次同步偏好時才載入。
       if config.isEnglishWordsEnabled, !Self.isEnglishWordsDataLoaded {
         Self.loadEnglishWordsData()
+      }
+      config.isExternalLexiconEnabled = prefs.externalLexiconEnabled
+      // 外部辭典同樣採懶載入：查無資源時自動停用，不影響其餘功能。
+      if config.isExternalLexiconEnabled {
+        loadBundledExternalLexiconIfNeeded()
       }
     }
 
@@ -663,6 +671,7 @@ extension LMAssembly {
       hasher.combine(config)
       hasher.combine(Self.mtxFactoryGeneration.value)
       hasher.combine(Self.mtxRuntimeEnglishGeneration.value)
+      hasher.combine(Self.mtxExternalLexiconGeneration.value)
       let fingerprint = hasher.finalize()
       if fingerprint != unigramCacheFingerprint {
         unigramLRUCache.removeAll(keepingCapacity: true)
@@ -745,6 +754,11 @@ extension LMAssembly {
 
       // 英文詞頻資料（注音／英文混合輸入模式）。
       rawAllUnigrams += supplyEnglishWordUnigrams(keyArray: flatKeyArray)
+
+      // 外部辭典（第三方辭典轉換而來的補充詞庫）。
+      rawAllUnigrams += supplyExternalLexiconUnigrams(
+        keyChain: keyChain, keyArray: flatKeyArray
+      )
 
       if !config.bypassUserPhrasesData, config.isSymbolEnabled {
         rawAllUnigrams += lmUserSymbols.unigramsFor(key: keyChain, keyArray: flatKeyArray)
@@ -1051,6 +1065,7 @@ extension LMAssembly {
       hasher.combine(config)
       hasher.combine(Self.mtxFactoryGeneration.value)
       hasher.combine(Self.mtxRuntimeEnglishGeneration.value)
+      hasher.combine(Self.mtxExternalLexiconGeneration.value)
       let fingerprint = hasher.finalize()
       if fingerprint != unigramCacheFingerprint {
         unigramLRUCache.removeAll(keepingCapacity: true)

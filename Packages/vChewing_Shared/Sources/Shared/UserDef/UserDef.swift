@@ -52,6 +52,7 @@ nonisolated public enum UserDef: String, CaseIterable, Identifiable, Sendable {
   case kCassetteEnabled = "CassetteEnabled"
   case kMixedAlphanumericalEnabled = "MixedAlphanumericalEnabled"
   case kEnglishLexiconDetectionEnabled = "EnglishLexiconDetectionEnabled"
+  case kExternalLexiconEnabled = "ExternalLexiconEnabled"
   case kCNS11643Enabled = "CNS11643Enabled"
   case kSymbolInputEnabled = "SymbolInputEnabled"
   case kChineseConversionEnabled = "ChineseConversionEnabled"
@@ -465,6 +466,7 @@ nonisolated extension UserDef {
     case .kCassetteEnabled: return .bool(false)
     case .kMixedAlphanumericalEnabled: return .bool(false)
     case .kEnglishLexiconDetectionEnabled: return .bool(true)
+    case .kExternalLexiconEnabled: return .bool(false)
     case .kCNS11643Enabled: return .bool(false)
     case .kSymbolInputEnabled: return .bool(true)
     case .kChineseConversionEnabled: return .bool(false)
@@ -737,6 +739,11 @@ nonisolated extension UserDef {
         userDef: self,
         shortTitle: "i18n:UserDef.kEnglishLexiconDetectionEnabled.shortTitle",
         description: "i18n:UserDef.kEnglishLexiconDetectionEnabled.description"
+      )
+    case .kExternalLexiconEnabled: return .init(
+        userDef: self,
+        shortTitle: "i18n:UserDef.kExternalLexiconEnabled.shortTitle",
+        description: "i18n:UserDef.kExternalLexiconEnabled.description"
       )
     case .kCNS11643Enabled: return .init(
         userDef: self,
