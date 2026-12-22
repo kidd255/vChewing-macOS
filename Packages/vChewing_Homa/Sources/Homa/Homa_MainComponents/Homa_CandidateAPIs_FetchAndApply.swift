@@ -125,6 +125,7 @@ extension Homa.Assembler {
   /// 注意：如果有多個「單元圖資料值雷同、卻讀音不同」的節點的話，該函式的行為結果不可控。
   /// - Parameters:
   ///   - candidate: 指定用來覆寫為的候選字（字串）。
+  ///   - minimumLocation: 允許的最早起點，避免實際詞長超出自動建議的可修改範圍。
   ///   - location: 游標位置。
   ///   - overrideType: 指定覆寫行為。
   ///   - isExplicitlyOverridden: 是否視為使用者明確覆寫，而非自動機制。
@@ -135,6 +136,7 @@ extension Homa.Assembler {
     overrideType type: Homa.Node.OverrideType = .withSpecified,
     isExplicitlyOverridden: Bool = false,
     enforceRetokenization: Bool = false,
+    minimumLocation: Int = 0,
     perceptionHandler: ((Homa.PerceptionIntel) -> ())? = nil
   ) throws {
     try overrideCandidateAgainst(
@@ -145,6 +147,7 @@ extension Homa.Assembler {
       type: type,
       isExplicitlyOverridden: isExplicitlyOverridden,
       enforceRetokenization: enforceRetokenization,
+      minimumLocation: minimumLocation,
       perceptionHandler: perceptionHandler
     )
   }
@@ -167,6 +170,7 @@ extension Homa.Assembler {
     type: Homa.Node.OverrideType,
     isExplicitlyOverridden: Bool,
     enforceRetokenization: Bool,
+    minimumLocation: Int = 0,
     perceptionHandler: ((Homa.PerceptionIntel) -> ())? = nil
   ) throws {
     let location = max(min(location, keys.count), 0) // 防呆
@@ -187,7 +191,7 @@ extension Homa.Assembler {
     var overridden: (location: Int, node: Homa.Node)?
     var lastError: Homa.Exception?
 
-    for anchor in arrOverlappedNodes {
+    for anchor in arrOverlappedNodes where anchor.location >= minimumLocation {
       // 如果提供了keyArray，確認該節點包含這個keyArray
       if let keyArray, !anchor.node.allActualKeyArraysCached.contains(keyArray) {
         continue
@@ -228,7 +232,8 @@ extension Homa.Assembler {
     }
 
     defer {
-      let currentAssembled = assemble()
+      // 使用者可回到前文改選。候選可能從游標前方開始，故以實際起點為界。
+      let currentAssembled = assemble(unchangedThrough: overridden.location)
       if shouldObserve {
         let intel = Homa.makePerceptionIntel(
           previouslyAssembled: previouslyAssembled,

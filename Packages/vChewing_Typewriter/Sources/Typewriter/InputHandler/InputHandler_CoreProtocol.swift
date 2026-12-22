@@ -847,6 +847,11 @@ extension InputHandlerProtocol {
           ? .withSpecified
           : .withTopGramScore
         let cursorForOverride = suggestion.overrideCursor ?? actualNodeCursorPosition
+        // 在拆詞前先排除受保護的目標。依字面查找時還要核對實際起點。
+        let protectedKeyCount = assembler.protectedKeyCount
+        guard cursorForOverride >= protectedKeyCount else {
+          return arrResult.stableSort { $0.1.probability > $1.1.probability }
+        }
         var effectiveCursorForOverride = cursorForOverride
         if let gramHit = assembler.assembledSentence.findGram(at: cursorForOverride) {
           if gramHit.gram.keyArray.count > newestSuggestedCandidate.keyArray.count {
@@ -883,7 +888,8 @@ extension InputHandlerProtocol {
           newestSuggestedCandidate.value,
           at: effectiveCursorForOverride,
           overrideType: overrideBehavior,
-          enforceRetokenization: true
+          enforceRetokenization: true,
+          minimumLocation: protectedKeyCount
         )
       }
     }

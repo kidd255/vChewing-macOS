@@ -36,6 +36,7 @@ extension Homa {
     /// 為了避免此類非預期的互動影響，特別提供此複製建構函數。
     public init(from target: Assembler) {
       self.config = target.config.hardCopy
+      self.revisableKeyCount = target.revisableKeyCount
       self.gramQuerier = target.gramQuerier
       self.gramAvailabilityChecker = target.gramAvailabilityChecker
       self.perceptor = target.perceptor
@@ -57,6 +58,8 @@ extension Homa {
     public var gramAvailabilityChecker: Homa.GramAvailabilityChecker?
     /// 用以洞察使用者字詞節點覆寫行為的 API。
     public var perceptor: BehaviorPerceptor?
+    /// 自動組句時允許回改的尾端讀音數。預設不限制，以保留一般斷詞用途。
+    public var revisableKeyCount: Int?
     /// 組態設定。
     public private(set) var config = Config()
 
@@ -194,7 +197,8 @@ extension Homa {
         resizeGrid(at: cursor + cursorAdvancedPosition, do: .expand)
       }
       do {
-        try assignNodes()
+        // 游標尚未前移，批次插入的讀音也要計入可回改的範圍。
+        try assignNodes(updateExisting: false, windowEnd: cursor + givenKeys.count)
       } catch {
         // 防呆：若 assignNodes() 失敗，恢復被搞壞的 segments。
         segments = gridBackup
@@ -234,11 +238,11 @@ extension Homa {
       cursor -= isBackSpace ? 1 : 0 // 在縮節之前。
       resizeGrid(at: cursor, do: .shrink)
       do {
-        try assignNodes()
+        try assignNodes(updateExisting: false, windowEnd: cursor)
       } catch {
         // 此處拋出的異常已無利用之意義，放行即可。
         // 然而，assignNodes 可能因範圍內已有現成節點而拋出 noNodesAssigned，此時仍須重新組句。
-        assemble()
+        assemble(unchangedThrough: cursor, windowEnd: cursor)
       }
     }
 
@@ -347,6 +351,10 @@ extension Homa {
     /// - Parameter updateExisting: 是否根據目前的語言模型的資料狀態來對既有節點更新其內部的單元圖陣列資料。
     /// 該特性可以用於「在選字窗內屏蔽了某個詞之後，立刻生效」這樣的軟體功能需求的實現。
     public func assignNodes(updateExisting: Bool = false) throws {
+      try assignNodes(updateExisting: updateExisting, windowEnd: length)
+    }
+
+    private func assignNodes(updateExisting: Bool, windowEnd: Int) throws {
       if updateExisting {
         gramQueryCache.removeAll(keepingCapacity: true)
         gramQueryCacheOrder.removeAll(keepingCapacity: true)
@@ -400,7 +408,8 @@ extension Homa {
       }
       queryBuffer.removeAll() // 手動清理，免得 ARC 拖時間。
       guard nodesChangedCounter != 0 else { throw Homa.Exception.noNodesAssigned }
-      assemble()
+      // 詞庫更新須讓整句反映新資料，插入或刪除只沿用編輯點之前的內容。
+      assemble(unchangedThrough: updateExisting ? 0 : cursor, windowEnd: windowEnd)
     }
 
     /// 生成所有節點的覆寫狀態鏡照。

@@ -16,6 +16,8 @@ extension InputHandlerProtocol {
     guard let session = session else { return false }
     var state: State { session.state }
     currentLM.syncPrefs()
+    // 連續注拼輸入只回改最近六個讀音。切換為逐字選字或磁帶模式時恢復原有行為。
+    assembler.revisableKeyCount = prefs.useSCPCTypingMode || prefs.cassetteEnabled ? nil : 6
 
     // MARK: - 按鍵碼分診（Triage by KeyCode）
 
