@@ -145,6 +145,7 @@ extension Homa.Assembler {
     -> (range: Range<Int>, debugInfo: String) {
     // 暫存既有句子內容，以便乾操控後恢復。
     let currentAssembledSentence = assembledSentence
+    let originalFixedRanges = fixedRanges
     var frontBoundaryEX = candidateRange.upperBound
     var rearBoundaryEX = candidateRange.lowerBound
     var debugIntelToPrint = ""
@@ -160,6 +161,7 @@ extension Homa.Assembler {
       // 恢復所有乾操控前的狀態。
       restoreFromNodeOverrideStatusMirror(gridOverrideStatusMirror)
       assembledSentence = currentAssembledSentence
+      fixedRanges = originalFixedRanges
       cursor = cursorBackup
       marker = markerBackup
       perceptor = perceptorBackup
@@ -171,7 +173,8 @@ extension Homa.Assembler {
       at: cursorPosition,
       type: .withSpecified,
       isExplicitlyOverridden: true,
-      enforceRetokenization: true
+      enforceRetokenization: true,
+      startingAt: candidateRange.lowerBound
     )) != nil {
       assemble()
       let probeCursor = Swift.min(
@@ -211,7 +214,7 @@ extension Homa.Assembler {
     return (rearBoundary ..< frontBoundary, debugIntelToPrint)
   }
 
-  private func candidateRange(
+  internal func candidateRange(
     for candidate: Homa.CandidatePair,
     cursorType: CandidateCursor,
     cursorPosition: Int
@@ -245,7 +248,7 @@ extension Homa.Assembler {
       value: node.value
     )
     firstAttempt: do {
-      try overrideCandidate(candidate, at: startPosition)
+      try overrideCandidate(candidate, at: startPosition, startingAt: startPosition)
       return
     } catch {
       break firstAttempt
@@ -255,7 +258,8 @@ extension Homa.Assembler {
       candidate,
       at: startPosition,
       type: .withSpecified,
-      enforceRetokenization: true
+      enforceRetokenization: true,
+      startingAt: startPosition
     )
   }
 }

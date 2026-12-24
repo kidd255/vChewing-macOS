@@ -72,7 +72,7 @@ extension LMAssembly.LMInstantiator {
   }
 
   /// 主層條目。呼叫端只需在附加時機上把它放在既有結果之後，
-  /// 讓 `Array<Homa.Gram>.consolidate(filter:)`（保留每個值的首個出現）順道完成去重，
+  /// 讓 `Array<Homa.Gram>.consolidate(filter:)` 保留每個詞與讀音的首筆紀錄，
   /// 不需要自備去重邏輯。注音鍵鏈在字根輸入模式（Cassette）下沒有意義，故排除之，
   /// 比照 `supplyEnglishWordUnigrams`（`LMInstantiator_EnglishWordsExtension.swift`）的作法。
   func mainExternalUnigramsFor(keyChain: String, keyArray: [String]) -> [Homa.Gram] {
@@ -81,17 +81,32 @@ extension LMAssembly.LMInstantiator {
     return lexicon.unigrams(keyChain: keyChain, keyArray: keyArray, tier: .main)
   }
 
-  /// 隱藏層條目。不參與組句，只供候選清單在末端追加之用。注音鍵鏈在字根輸入模式
-  /// （Cassette）下沒有意義，比照主層排除，避免候選窗每次繪製都白跑一趟 SQLite 查詢。
+  /// 精確查詢隱藏層。選字窗可列出所有命中，組句只採有學習紀錄的詞或缺詞區間的代表。
   public func hiddenExternalUnigramsFor(keyArray: [String]) -> [Homa.Gram] {
-    guard isExternalLexiconUsable, !config.isCassetteEnabled,
+    hiddenExternalUnigramsFor(keyArrays: [keyArray])
+  }
+
+  /// 各個跨度和替代讀音共用同一個預備陳述式。使用者濾除的是特定的詞與讀音組合。
+  public func hiddenExternalUnigramsFor(keyArrays: [[String]]) -> [Homa.Gram] {
+    guard isExternalLexiconUsable, !config.isCassetteEnabled, !keyArrays.isEmpty,
           let lexicon = Self.externalLexicon else { return [] }
-    let keyChain = keyArray.joined(separator: "-")
-    let filtered = config.bypassUserPhrasesData
-      ? Set<String>() : Set(lmFiltered.unigramsFor(key: keyChain, keyArray: keyArray).map(\.current))
-    return lexicon
-      .unigrams(keyChain: keyChain, keyArray: keyArray, tier: .hidden)
-      .filter { !filtered.contains($0.current) }
-      .sorted { $0.probability > $1.probability }
+    var seen = Set<String>()
+    let readings = keyArrays.compactMap { keys -> (String, [String])? in
+      guard !keys.isEmpty, keys.allSatisfy({ key in
+        guard let initial = key.unicodeScalars.first else { return false }
+        return (0x3105 ... 0x312F).contains(initial.value)
+      }) else { return nil }
+      let reading = keys.joined(separator: "-")
+      return seen.insert(reading).inserted ? (reading, keys) : nil
+    }
+    guard !readings.isEmpty else { return [] }
+    var grams = lexicon.unigrams(readings: readings, tier: .hidden)
+    guard !grams.isEmpty else { return [] }
+    if !config.bypassUserPhrasesData {
+      grams.removeAll { isPairFiltered(pair: .init(keyArray: $0.keyArray, value: $0.current)) }
+    }
+    grams.sort { $0.probability > $1.probability }
+    grams.consolidate()
+    return grams
   }
 }

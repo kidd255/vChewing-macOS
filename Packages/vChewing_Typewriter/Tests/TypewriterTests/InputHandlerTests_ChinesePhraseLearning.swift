@@ -112,6 +112,22 @@ extension InputHandlerTests {
     #expect(testSession.state.displayedText == "按鍵")
   }
 
+  /// 選字後不必先送出整句，下一個相同讀音就能取得新排序。
+  @Test
+  func testSelectionRequeriesFollowingOccurrenceInSameComposition() throws {
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler()
+    defer { restore() }
+    typeSentence("04ru04")
+    try selectCandidate("按鍵", handler: handler, session: session)
+    clearTestPOM()
+    typeSentence("04ru04")
+    #expect(handler.assembler.assembledSentence.values == ["按鍵", "按鍵"])
+    #expect(handler.assembler.assembledSentence.map(\.isExplicit) == [true, false])
+    pressEnter(handler)
+    let db = try #require(LMAssembly.LMInstantiator.learningDB)
+    #expect(db.chinesePhraseUsages(reading: "ㄢˋ-ㄐㄧㄢˋ", scope: "").map(\.userCount) == [1])
+  }
+
   /// 前面有其他字時一樣生效（原本只在組字區開頭生效的匯入記憶做不到）。
   @Test
   func test_IH_ChinesePhraseLearning_AppliesAfterPrecedingText() throws {
@@ -176,13 +192,117 @@ extension InputHandlerTests {
     clearTestPOM()
     LM.closeLearningDatabase()
     LM.openLearningDatabase(at: url)
-    for scope in ["", "test.editor"] {
-      let rows = try #require(LM.learningDB?.chinesePhraseUsages(reading: reading, scope: scope))
-      #expect(rows.map(\.value) == ["暗鍵"])
-      #expect(rows.map(\.userCount) == [1])
-    }
+    let db = try #require(LM.learningDB)
+    let rows = db.chinesePhraseUsages(reading: reading, scope: "")
+    #expect(rows.map(\.value) == ["暗鍵"])
+    #expect(rows.map(\.userCount) == [1])
+    #expect(rows.first?.source == .hidden)
+    #expect(db.chinesePhraseUsages(reading: reading, scope: "test.editor").isEmpty)
     typeSentence("04ru04")
     #expect(session.state.displayedText == "暗鍵")
+  }
+
+  /// 只有隱藏層收錄這一對讀音的完整詞。候選窗仍能選詞，預覽不應提前加入組字器。
+  @Test
+  func testHiddenOnlySpanCanBeSelectedWithoutBaseWord() throws {
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler("ㄢˋ 案 -1\nㄐㄧㄢˋ 件 -1")
+    defer { restore() }
+    let keys = ["ㄢˋ", "ㄐㄧㄢˋ"]
+    let reading = keys.joined(separator: "-")
+    // 在組字途中載入詞庫。既有節點尚無這兩音合成的詞。
+    typeSentence("04ru04")
+    try #require(handler.assembler.assembledSentence.values == ["案", "件"])
+    let unload = try prepareExternalLexicon(zhuyin: [
+      (readingKey: reading, value: "暗鍵", score: -7, tier: .hidden),
+    ])
+    defer { unload() }
+    #expect(handler.triageInput(event: KBEvent.KeyEventData.dataArrowDown.asEvent))
+    let index = try #require(session.state.candidates.firstIndex { $0.value == "暗鍵" })
+    session.state.highlightedCandidateIndex = index
+    handler.previewCurrentCandidateAtCompositionBuffer()
+    #expect(session.state.displayTextSegments.joined() == "暗鍵")
+    #expect(handler.assembler.assembledSentence.values == ["案", "件"])
+    #expect(handler.assembler.fetchCandidates().allSatisfy { $0.pair.value != "暗鍵" })
+    // MockSession 沒有候選窗控制器，直接執行取消選字的狀態轉換。
+    session.switchState(handler.generateStateOfInputting())
+    #expect(session.state.displayedText == "案件")
+    #expect(learnedValues(reading).isEmpty)
+    try selectCandidate("暗鍵", handler: handler, session: session)
+    #expect(session.state.displayedText == "暗鍵")
+    pressEnter(handler)
+    #expect(session.recentCommissions.last == "暗鍵")
+    #expect(learnedValues(reading) == ["暗鍵"])
+    clearTestPOM()
+    typeSentence("04ru04")
+    #expect(handler.assembler.assembledSentence.values == ["暗鍵"])
+  }
+
+  /// 兩種游標方向都要能針對尚未採用的替代讀音提供隱藏候選。
+  @Test
+  func testHiddenOnlyAlternativeAtEitherCursor() throws {
+    let (handler, _, restore) = try prepareChinesePhraseLearningHandler("")
+    let previousAssembler = handler.assembler
+    defer {
+      handler.assembler = previousAssembler
+      restore()
+    }
+    let unload = try prepareExternalLexicon(zhuyin: [
+      (readingKey: "ㄢˋ-ㄐㄧㄢˋ", value: "暗鍵", score: -8, tier: .hidden),
+      (readingKey: "ㄢ-ㄐㄧㄢ", value: "暗鍵", score: -9, tier: .hidden),
+    ])
+    defer { unload() }
+    let singles = ["ㄨㄛˇ": "我", "ㄢ": "安", "ㄐㄧㄢ": "間", "ㄋㄧˇ": "你"]
+    for rear in [false, true] {
+      handler.prefs.useRearCursorMode = rear
+      let assembler = Homa.Assembler { keys in
+        guard keys.count == 1, let value = singles[keys[0].first] else { return [] }
+        return [.init(keyArray: [keys[0].first], current: value, probability: -2)]
+      }
+      handler.assembler = assembler
+      try assembler.insertKeys([
+        .singleKey("ㄨㄛˇ"), .multipleKeys(["ㄢ", "ㄢˋ"]), .multipleKeys(["ㄐㄧㄢ", "ㄐㄧㄢˋ"]), .singleKey("ㄋㄧˇ"),
+      ])
+      assembler.cursor = rear ? 1 : 3
+      let hidden = handler.generateArrayOfCandidates().filter { $0.value == "暗鍵" }
+      #expect(hidden.map(\.keyArray) == [["ㄢˋ", "ㄐㄧㄢˋ"], ["ㄢ", "ㄐㄧㄢ"]])
+      let candidate = try #require(hidden.first { $0.keyArray == ["ㄢˋ", "ㄐㄧㄢˋ"] })
+      handler.consolidateNode(candidate: candidate, skipObservation: true, explicitlyChosen: true)
+      #expect(assembler.assembledSentence.values == ["我", "暗鍵", "你"])
+      #expect(assembler.actualKeys == ["ㄨㄛˇ", "ㄢˋ", "ㄐㄧㄢˋ", "ㄋㄧˇ"])
+    }
+  }
+
+  /// 組句採用的未學隱藏代表和其餘隱藏詞同列於候選清單尾端，保留同讀音的單字在前。
+  @Test
+  func testHiddenRepresentativeAppearsOnceAfterOrdinaryCandidates() throws {
+    let (handler, _, restore) = try prepareChinesePhraseLearningHandler("")
+    let previousAssembler = handler.assembler
+    defer {
+      handler.assembler = previousAssembler
+      restore()
+    }
+    let unload = try prepareExternalLexicon(zhuyin: [
+      (readingKey: "ㄢˋ-ㄐㄧㄢˋ", value: "暗鍵", score: -3, tier: .hidden),
+      (readingKey: "ㄢˋ-ㄐㄧㄢˋ", value: "按鍵", score: -4, tier: .hidden),
+      (readingKey: "ㄢˋ", value: "暗", score: -8, tier: .hidden),
+    ])
+    defer { unload() }
+    let assembler = Homa.Assembler { keys in
+      let readings = keys.map(\.first)
+      if readings == ["ㄐㄧㄢˋ"] {
+        return [.init(keyArray: readings, current: "件", probability: -5)]
+      }
+      let value = readings.count == 1 ? "暗" : "暗鍵"
+      return [.init(keyArray: readings, current: value, probability: -3, origin: .hidden)]
+    }
+    handler.assembler = assembler
+    try assembler.insertKey("ㄢˋ")
+    #expect(handler.generateArrayOfCandidates().map(\.value) == ["暗"])
+    try assembler.insertKey("ㄐㄧㄢˋ")
+    let candidates = handler.generateArrayOfCandidates(fixOrder: false).map(\.value)
+    #expect(candidates.first == "件")
+    #expect(Array(candidates.suffix(2)) == ["暗鍵", "按鍵"])
+    #expect(candidates.filter { $0 == "暗鍵" }.count == 1)
   }
 
   /// 本機有隨附繁中詞庫時，以實際詞庫的詞條重播大千按鍵。CI 未附第三方資料時另有合成測試。
@@ -227,15 +347,94 @@ extension InputHandlerTests {
     }
   }
 
-  /// 按 Esc（`.ofAbortion`）放棄時不學。
+  /// 未確認的預覽不學。選定詞後即記錄，取消後續輸入不重複計次。
   @Test
-  func test_IH_ChinesePhraseLearning_AbortDoesNotLearn() throws {
+  func test_IH_ChinesePhraseLearning_OnlyConfirmedSelectionLearnsImmediately() throws {
     let (testHandler, testSession, restore) = try prepareChinesePhraseLearningHandler()
     defer { restore() }
     typeSentence("04ru04")
-    try selectCandidate("按鍵", handler: testHandler, session: testSession)
+    testHandler.consolidateNode(candidate: (["ㄢˋ", "ㄐㄧㄢˋ"], "按鍵"), skipObservation: true)
     testSession.switchState(.ofAbortion())
     #expect(learnedValues("ㄢˋ-ㄐㄧㄢˋ").isEmpty)
+    typeSentence("04ru04")
+    try selectCandidate("按鍵", handler: testHandler, session: testSession)
+    #expect(learnedValues("ㄢˋ-ㄐㄧㄢˋ") == ["按鍵"])
+    testSession.switchState(.ofAbortion())
+    let db = try #require(LMAssembly.LMInstantiator.learningDB)
+    #expect(db.chinesePhraseUsages(reading: "ㄢˋ-ㄐㄧㄢˋ", scope: "").map(\.userCount) == [1])
+  }
+
+  @Test
+  func test_IH_ChinesePhraseLearning_SplitLearnsOnlyRepairedNeighbor() throws {
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler()
+    defer { restore() }
+    typeSentence("ji304ru04")
+    try #require(handler.assembler.assembledSentence.values == ["我", "案件"])
+    try selectCandidate("鍵", handler: handler, session: session)
+    #expect(session.state.displayedText == "我案鍵")
+    #expect(learnedValues("ㄐㄧㄢˋ") == ["鍵"])
+    #expect(learnedValues("ㄢˋ") == ["案"])
+    pressEnter(handler)
+    #expect(learnedValues("ㄢˋ-ㄐㄧㄢˋ").isEmpty)
+    #expect(learnedValues("ㄨㄛˇ").isEmpty)
+    let db = try #require(LMAssembly.LMInstantiator.learningDB)
+    #expect(db.chinesePhraseUsages(reading: "ㄢˋ", scope: "").map(\.userCount) == [1])
+    #expect(db.chinesePhraseUsages(reading: "ㄐㄧㄢˋ", scope: "").map(\.userCount) == [1])
+  }
+
+  @Test
+  func testSplitMissingNeighborKeepsOriginalAndLearnsAfterConfirmation() throws {
+    let vocabulary = """
+    ㄢˋ 案 -3
+    ㄐㄧㄢˋ 件 -4
+    ㄐㄧㄢˋ 鍵 -5
+    ㄢˋ-ㄐㄧㄢˋ 暗件 -1
+    """
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler(vocabulary)
+    defer { restore() }
+    typeSentence("04ru04")
+    try #require(session.state.displayedText == "暗件")
+    #expect(handler.triageInput(event: KBEvent.KeyEventData.dataArrowDown.asEvent))
+    let index = try #require(session.state.candidates.firstIndex { $0.value == "鍵" })
+    session.state.highlightedCandidateIndex = index
+    handler.previewCurrentCandidateAtCompositionBuffer()
+    #expect(session.state.displayTextSegments.joined() == "暗鍵")
+    #expect(learnedValues("ㄢˋ").isEmpty)
+    #expect(handler.assembler.assembledSentence.values == ["暗件"])
+    session.candidatePairSelectionConfirmed(at: index)
+    #expect(session.state.displayedText == "暗鍵")
+    let db = try #require(LMAssembly.LMInstantiator.learningDB)
+    let rows = db.chinesePhraseUsages(reading: "ㄢˋ", scope: "")
+    #expect(rows.map(\.value) == ["暗"])
+    #expect(rows.first?.source == .supplemental)
+    pressEnter(handler)
+    clearTestPOM()
+    typeSentence("04")
+    #expect(session.state.displayedText == "暗")
+  }
+
+  @Test
+  func testRepeatedReadingsChooseOnlyDisplayedSpan() throws {
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler("""
+    ㄇㄚ 嗎 -1
+    ㄇㄚ-ㄇㄚ 媽媽 -2
+    ㄇㄚ-ㄇㄚ 麻麻 -3
+    """)
+    defer { restore() }
+    handler.prefs.useRearCursorMode = true
+    typeSentence("a8 a8 a8 ")
+    try #require(handler.assembler.assembledSentence.values == ["媽媽", "嗎"])
+    handler.assembler.cursor = 1
+    session.switchState(handler.generateStateOfCandidates())
+    let index = try #require(session.state.candidates.firstIndex { $0.value == "麻麻" })
+    session.state.highlightedCandidateIndex = index
+    handler.previewCurrentCandidateAtCompositionBuffer()
+    #expect(session.state.displayTextSegments.joined() == "媽麻麻")
+    #expect(handler.assembler.assembledSentence.values == ["媽媽", "嗎"])
+    session.candidatePairSelectionConfirmed(at: index)
+    #expect(handler.assembler.assembledSentence.values == ["媽", "麻麻"])
+    #expect(handler.assembler.automaticRange(at: 2) == nil)
+    #expect(learnedValues("ㄇㄚ-ㄇㄚ") == ["麻麻"])
   }
 
   /// 單字也學（ㄋㄧˇ 選「妳」）。
@@ -309,7 +508,20 @@ extension InputHandlerTests {
     #expect(testSession.state.displayedText == "我按鍵")
   }
 
-  /// 組字區太長被擠出時，開始被推出的手動選字詞也記入長期學習。
+  /// 連續輸入支援使用者設定的詞長，不應在第七個音節截斷精確匹配。
+  @Test
+  func testExactMatchUpToConfiguredLength() throws {
+    let (handler, _, restore) = try prepareChinesePhraseLearningHandler("""
+    ㄇㄚ 嗎 -1
+    ㄇㄚ-ㄇㄚ-ㄇㄚ-ㄇㄚ-ㄇㄚ-ㄇㄚ-ㄇㄚ 媽媽媽媽媽媽媽 -12
+    """)
+    defer { restore() }
+    handler.assembler.maxSegLength = 7
+    typeSentence(String(repeating: "a8 ", count: 7))
+    #expect(handler.assembler.assembledSentence.values == ["媽媽媽媽媽媽媽"])
+  }
+
+  /// 組字區太長被擠出時，已計次的手選詞不重複學習。
   @Test
   func test_IH_ChinesePhraseLearning_OverflowCommitLearnsPushedOutSelection() throws {
     let (testHandler, testSession, restore) = try prepareChinesePhraseLearningHandler()
@@ -320,6 +532,8 @@ extension InputHandlerTests {
     (0 ..< compositorWidthLimit).forEach { _ in typeSentence("su3") }
     #expect(testSession.recentCommissions.joined().hasPrefix("按"))
     #expect(learnedValues("ㄢˋ-ㄐㄧㄢˋ") == ["按鍵"])
+    let db = try #require(LMAssembly.LMInstantiator.learningDB)
+    #expect(db.chinesePhraseUsages(reading: "ㄢˋ-ㄐㄧㄢˋ", scope: "").map(\.userCount) == [1])
   }
 
   /// 系統驗證對話框內不學；關閉選字記憶開關時也不學。
@@ -364,7 +578,7 @@ extension InputHandlerTests {
     #expect(testSession.state.candidates.first?.value == "按鍵")
   }
 
-  /// Tab 輪替不算手動選字（Homa 的輪替也會把節點標為 explicit，故另以 manuallySelectedPhraseKeys 判斷）。
+  /// Tab 輪替只固定節點，不算候選窗手動選字。
   @Test
   func test_IH_ChinesePhraseLearning_TabRevolveIsNotCounted() throws {
     let (testHandler, testSession, restore) = try prepareChinesePhraseLearningHandler()
@@ -382,7 +596,7 @@ extension InputHandlerTests {
     #expect(learnedValues("ㄢˋ-ㄐㄧㄢˋ").isEmpty)
   }
 
-  /// 規格 F-2：在替代文字列（↑）手動套用拆分類時，其中文部分於送出時算一次手動選字；
+  /// 在替代文字列（↑）手動套用拆分類時，其中文部分算一次手動選字。
   /// 之後打同樣的鍵時自動重新套用記住的解讀（`applyRememberedAlternativeIfAny`）不算，送出時不加次數。
   @Test
   func test_IH_ChinesePhraseLearning_RememberedAlternativeReapplyIsNotCounted() throws {

@@ -7,6 +7,7 @@
 // requirements defined in MIT License.
 
 import AppKit
+import LangModelAssembly
 #if canImport(UserNotifications)
   import UserNotifications
 #endif
@@ -160,6 +161,8 @@ extension AppDelegate {
   }
 
   public func applicationWillTerminate(_: Notification) {
+    // 先完成個人詞頻維護與待寫入的交易，再釋放資料夾的沙盒權限。
+    LMAssembly.LMInstantiator.closeLearningDatabase()
     // 確保應用終止時停止所有已啟動的 security-scoped 資源
     BookmarkManager.shared.stopAllSecurityScopedAccesses()
   }

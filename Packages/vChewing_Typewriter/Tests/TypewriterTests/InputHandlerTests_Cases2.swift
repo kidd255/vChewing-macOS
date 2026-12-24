@@ -37,12 +37,21 @@ extension InputHandlerTests {
     let eventDataChain: [KBEvent.KeyEventData] = [
       .dataArrowHome, .dataArrowRight, .dataTab, .dataTab,
       .dataArrowRight, .dataTab, .dataArrowRight, .dataArrowRight,
-      .dataArrowRight, .dataArrowRight, .dataTab, .dataArrowRight,
-      .dataTab, .dataTab, .dataTab,
+      .dataArrowRight, .dataArrowRight,
     ]
     eventDataChain.map(\.asEvent).forEach { theEvent in
       _ = testHandler.triageInput(event: theEvent)
     }
+    // 改選前兩字後，後方完整的「一縷」仍在。手動輪替才會改成「一旅」。
+    #expect(testSession.state.displayedText == "幽蝶能留一縷方")
+    #expect(testHandler.triageInput(event: KBEvent.KeyEventData.dataTab.asEvent))
+    #expect(testSession.state.displayedText == "幽蝶能留一旅方")
+    var reverseTab = KBEvent.KeyEventData.dataTab
+    reverseTab.flags = .shift
+    #expect(testHandler.triageInput(event: reverseTab.asEvent))
+    #expect(testSession.state.displayedText == "幽蝶能留一縷方")
+    #expect(testHandler.triageInput(event: KBEvent.KeyEventData.dataArrowRight.asEvent))
+    for _ in 0 ..< 3 { _ = testHandler.triageInput(event: KBEvent.KeyEventData.dataTab.asEvent) }
     let resultText2 = testSession.state.displayedText
     vCTestLog("- // 組字結果：\(resultText2)")
     #expect(resultText2 == "幽蝶能留一縷芳")

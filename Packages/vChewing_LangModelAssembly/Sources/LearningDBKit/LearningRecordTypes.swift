@@ -68,16 +68,31 @@ public struct InterpretationRecord: Equatable, Sendable {
 
 // MARK: - ChinesePhraseUsage
 
+/// 同詞同音仍須依詞庫分開計數。原始值會寫入 SQLite。
+public enum ChinesePhraseSource: Int, Codable, Hashable, Sendable {
+  case standard = 0
+  case custom = 1
+  case hidden = 2
+  /// v2 或匯入檔沒有候選的來源資訊。
+  case legacy = 3
+  /// 邊界選字補入的新詞。與自訂詞共用保留額度，讀取時不依賴使用者詞檔。
+  case supplemental = 4
+}
+
 /// `chinese_phrase_usage` 表的一列：某範圍內某讀音下某中文字詞的長期選字學習次數。
 public struct ChinesePhraseUsage: Equatable, Sendable {
   // MARK: Lifecycle
 
-  public init(scope: String, reading: String, value: String, userCount: Int, updateTime: Double) {
+  public init(
+    scope: String, reading: String, value: String, userCount: Int, updateTime: Double,
+    source: ChinesePhraseSource = .standard
+  ) {
     self.scope = scope
     self.reading = reading
     self.value = value
     self.userCount = userCount
     self.updateTime = updateTime
+    self.source = source
   }
 
   // MARK: Public
@@ -88,6 +103,7 @@ public struct ChinesePhraseUsage: Equatable, Sendable {
   public let reading: String
   /// 字詞本身（簡繁各自為一筆；寫法相同者共用）。
   public let value: String
+  public let source: ChinesePhraseSource
   public let userCount: Int
   /// Unix 秒。
   public let updateTime: Double
@@ -115,7 +131,7 @@ public struct MaintenancePolicy: Sendable {
 
   /// 閒置達此天數者計數減半。
   public var idleDaysBeforeHalving: Double
-  /// 每個範圍依計數與時間取前 N 筆，中文另保留入選字詞的其他讀音。
+  /// 每個範圍依計數與時間取前 N 筆，中文各來源獨立取前 N 筆並保留入選字詞的其他讀音。
   public var keepTopPerScope: Int
   /// 兩次維護之間的最短間隔（秒）。
   public var maintenanceInterval: TimeInterval

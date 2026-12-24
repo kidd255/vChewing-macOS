@@ -16,8 +16,8 @@ extension InputHandlerProtocol {
     guard let session = session else { return false }
     var state: State { session.state }
     currentLM.syncPrefs()
-    // 連續注拼輸入保留已成詞的邊界，未成詞的尾段至多回改六個讀音。
-    assembler.revisableKeyCount = prefs.useSCPCTypingMode || prefs.cassetteEnabled ? nil : 6
+    // 保留已成詞的邊界，讓尚未成詞的尾段可匹配到組字器支援的最長詞。
+    assembler.revisableKeyCount = prefs.useSCPCTypingMode || prefs.cassetteEnabled ? nil : assembler.maxSegLength
 
     // 逐程式學習範圍：與前景程式同步（syncPrefs 不會動這個欄位）。
     let appScope = session.clientBundleIdentifier

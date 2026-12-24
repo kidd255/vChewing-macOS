@@ -27,13 +27,15 @@ extension LMAssembly {
       reverse: Bool = false,
       consolidate: Bool = false,
       defaultScore scoreDefault: ScoreAssigner? = nil,
-      forceDefaultScore: Bool = false
+      forceDefaultScore: Bool = false,
+      origin: Homa.Gram.Origin? = nil
     ) {
       self.rangeMap = [:]
       self.allowConsolidation = consolidate
       self.shouldReverse = reverse
       self.defaultScore = scoreDefault ?? defaultScore
       self.shouldForceDefaultScore = forceDefaultScore
+      self.origin = origin
     }
 
     // MARK: Internal
@@ -53,6 +55,8 @@ extension LMAssembly {
     var defaultScore: ScoreAssigner = { _ in 0 }
     /// 啟用該選項的話，會強制施加預設權重、而無視原始權重資料。
     var shouldForceDefaultScore = false
+    /// 僅標記詞檔中的資料，臨時注入的單元圖保留自身來源。
+    let origin: Homa.Gram.Origin?
 
     /// 資料陣列內承載的資料筆數。
     var count: Int { rangeMap.count }
@@ -244,7 +248,7 @@ extension LMAssembly {
           if theScore > 0 {
             theScore *= -1 // 應對可能忘記寫負號的情形
           }
-          grams.append(Homa.Gram(keyArray: keyArray, value: theValue, score: theScore))
+          grams.append(Homa.Gram(keyArray: keyArray, current: theValue, probability: theScore, origin: origin))
         }
       }
       if includeTemporaryData, let arrOtherRecords: [Homa.Gram] = temporaryMap[key] {

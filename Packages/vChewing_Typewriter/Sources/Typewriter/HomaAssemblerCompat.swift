@@ -22,6 +22,7 @@ extension Homa.Assembler {
     overrideType: Homa.Node.OverrideType = .withSpecified,
     isExplicitlyOverridden: Bool = false,
     enforceRetokenization: Bool = false,
+    startingAt targetStart: Int? = nil,
     perceptionHandler: ((Homa.PerceptionIntel) -> ())? = nil
   )
     -> Bool {
@@ -30,6 +31,7 @@ extension Homa.Assembler {
       type: overrideType,
       isExplicitlyOverridden: isExplicitlyOverridden,
       enforceRetokenization: enforceRetokenization,
+      startingAt: targetStart,
       perceptionHandler: perceptionHandler
     )) != nil
   }

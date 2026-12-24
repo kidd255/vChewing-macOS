@@ -29,6 +29,13 @@ extension UserLearningDatabase {
     }
   }
 
+  /// 釋放模型時只檢查中文紀錄。即使剛做過每日維護，期間也可能有紀錄滿二十天。
+  public func maintainChinesePhrasesOnClose(now: Double) {
+    queue.sync {
+      decayAndPruneLocked(now: now, chinesePhrasesOnly: true)
+    }
+  }
+
   // MARK: Private
 
   /// 表名與計數欄名皆為固定常數，不接受外部輸入。
@@ -38,11 +45,12 @@ extension UserLearningDatabase {
     ("chinese_phrase_usage", "user_count"),
   ]
 
-  private func decayAndPruneLocked(now: Double) {
+  private func decayAndPruneLocked(now: Double, chinesePhrasesOnly: Bool = false) {
     // Phase 1: Execute the maintenance transaction.
     do {
       try connection.exec("BEGIN;")
       for (table, countColumn) in Self.maintainedTables {
+        if chinesePhrasesOnly, table != "chinese_phrase_usage" { continue }
         // 1. 閒置達門檻者減半並更新時間。
         let halve = try connection.prepare(
           """
@@ -54,22 +62,29 @@ extension UserLearningDatabase {
         halve.bind(2, policy.idleSecondsBeforeHalving)
         try halve.run()
         if table == "chinese_phrase_usage" {
-          // 每個範圍先取前 N 列，再保留這些詞的所有讀音。零次的列不參與候選排序。
+          // 每個範圍的各個來源各自取前 N 列，再保留同範圍同來源中入選詞的所有讀音。
           let prune = try connection.prepare(
             """
-            WITH ranked AS (
-              SELECT rowid, scope, value, ROW_NUMBER() OVER (
-                PARTITION BY scope ORDER BY user_count DESC, update_time DESC, rowid
-              ) AS rank_in_scope
+            WITH entries AS (
+              SELECT rowid AS id, scope, value, user_count, update_time,
+                     CASE source WHEN ?2 THEN ?3 ELSE source END AS category
               FROM chinese_phrase_usage
+            ), ranked AS (
+              SELECT id, scope, category, value, ROW_NUMBER() OVER (
+                PARTITION BY scope, category ORDER BY user_count DESC, update_time DESC, id
+              ) AS rank_in_scope
+              FROM entries
             ), words AS (
-              SELECT rowid, MIN(rank_in_scope) OVER (PARTITION BY scope, value) AS best_rank
+              SELECT id, MIN(rank_in_scope) OVER (PARTITION BY scope, category, value) AS best_rank
               FROM ranked
             )
-            DELETE FROM chinese_phrase_usage WHERE rowid IN (SELECT rowid FROM words WHERE best_rank > ?1);
+            DELETE FROM chinese_phrase_usage WHERE rowid IN (SELECT id FROM words WHERE best_rank > ?1);
             """
           )
           prune.bind(1, policy.keepTopPerScope)
+          // 由邊界補入的詞也屬自訂詞庫。
+          prune.bind(2, ChinesePhraseSource.supplemental.rawValue)
+          prune.bind(3, ChinesePhraseSource.custom.rawValue)
           try prune.run()
           continue
         }
@@ -93,7 +108,7 @@ extension UserLearningDatabase {
         prune.bind(1, policy.keepTopPerScope)
         try prune.run()
       }
-      try setMetaLocked("last_maintenance", "\(now)")
+      if !chinesePhrasesOnly { try setMetaLocked("last_maintenance", "\(now)") }
       try connection.exec("COMMIT;")
     } catch {
       try? connection.exec("ROLLBACK;")
@@ -105,8 +120,10 @@ extension UserLearningDatabase {
     // treated as a transaction failure since the maintenance already persisted to disk.
     // If reload fails, we drop all caches so subsequent reads reload lazily from SQL.
     do {
-      try reloadEnglishCachesLocked()
-      try reloadInterpretationCachesLocked()
+      if !chinesePhrasesOnly {
+        try reloadEnglishCachesLocked()
+        try reloadInterpretationCachesLocked()
+      }
       try reloadChinesePhraseCachesLocked()
     } catch {
       Self.log("decayAndPrune committed but cache reload failed: \(error); caches dropped for lazy reload.")

@@ -26,11 +26,11 @@ struct UserLearningDatabaseChinesePhraseTests {
   // MARK: - Schema
 
   @Test
-  func testSchema_VersionTwoCreatesChinesePhraseTable() throws {
+  func testSchema_VersionThreeCreatesChinesePhraseTable() throws {
     let db = try UserLearningDatabase.inMemory()
-    #expect(UserLearningDatabase.currentSchemaVersion == 2)
+    #expect(UserLearningDatabase.currentSchemaVersion == 3)
     #expect(try db.tableNames().contains("chinese_phrase_usage"))
-    #expect(try db.metaValue("schema_version") == "2")
+    #expect(try db.metaValue("schema_version") == "3")
   }
 
   @Test
@@ -48,7 +48,7 @@ struct UserLearningDatabaseChinesePhraseTests {
       db.flush()
     }
     let upgraded = try UserLearningDatabase(path: url.path)
-    #expect(try upgraded.metaValue("schema_version") == "2")
+    #expect(try upgraded.metaValue("schema_version") == "3")
     #expect(try upgraded.tableNames().contains("chinese_phrase_usage"))
     #expect(upgraded.englishWordUsage(word: "claude", scope: "")?.userCount == 1)
     upgraded.recordChinesePhraseSelection(reading: Self.reading, value: "按鍵", scopes: [""], now: 2)
@@ -56,7 +56,78 @@ struct UserLearningDatabaseChinesePhraseTests {
     #expect(try upgraded.rowCount(table: "chinese_phrase_usage") == 1)
   }
 
+  @Test
+  func testSchema_UpgradesVersionTwoWithoutLosingCountsOrTimes() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite")
+    defer { Self.removeDatabaseFiles(at: url) }
+    do {
+      let old = try SQLiteConnection(path: url.path)
+      try old.exec("""
+      CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO schema_meta VALUES ('schema_version', '2'), ('last_maintenance', '700');
+      CREATE TABLE chinese_phrase_usage (
+        scope TEXT NOT NULL, reading TEXT NOT NULL, value TEXT NOT NULL,
+        user_count INTEGER NOT NULL, update_time REAL NOT NULL, PRIMARY KEY(scope, reading, value)
+      );
+      CREATE INDEX idx_cpu_rank ON chinese_phrase_usage (scope, reading, user_count DESC, update_time DESC);
+      INSERT INTO chinese_phrase_usage VALUES
+        ('', 'ㄢˋ-ㄐㄧㄢˋ', '按鍵', 9, 600), ('test.editor', 'ㄢˋ-ㄐㄧㄢˋ', '按鍵', 2, 800);
+      """)
+    }
+    let upgraded = try UserLearningDatabase(path: url.path)
+    #expect(try upgraded.metaValue("schema_version") == "3")
+    #expect(try upgraded.metaValue("last_maintenance") == "700")
+    let global = try #require(upgraded.chinesePhraseUsages(reading: Self.reading, scope: "").first)
+    #expect(global.source == .legacy)
+    #expect(global.userCount == 9)
+    #expect(global.updateTime == 600)
+    let local = try #require(upgraded.chinesePhraseUsages(reading: Self.reading, scope: "test.editor").first)
+    #expect(local.userCount == 2)
+    #expect(local.updateTime == 800)
+    // 遷移當下沒有來源，下一次確認詞庫來源時沿用舊次數。未手選的詞只改時間。
+    upgraded.recordChinesePhraseSelection(reading: Self.reading, value: "按鍵", scopes: [""], now: 900, source: .hidden)
+    #expect(upgraded.touchChinesePhraseUsage(
+      reading: Self.reading, value: "按鍵", scopes: ["test.editor"], now: 901, source: .custom
+    ))
+    upgraded.flush()
+    let verified = try UserLearningDatabase(path: url.path)
+    let all = verified.chinesePhraseUsages(reading: Self.reading, scope: "")
+    let app = verified.chinesePhraseUsages(reading: Self.reading, scope: "test.editor")
+    #expect(all.map(\.source) == [.hidden])
+    #expect(all.map(\.userCount) == [10])
+    #expect(app.map(\.source) == [.custom])
+    #expect(app.map(\.userCount) == [2])
+    #expect(app.first?.updateTime == 901)
+  }
+
   // MARK: - 手動選字
+
+  @Test
+  func testSelection_PerSourceCountsAndTimesSurviveReopen() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite")
+    defer { Self.removeDatabaseFiles(at: url) }
+    do {
+      let db = try UserLearningDatabase(path: url.path)
+      let scopes = ["", "test.editor"]
+      for route: ChinesePhraseSource in [.standard, .custom, .hidden, .custom] {
+        db.recordChinesePhraseSelection(reading: Self.reading, value: "按鍵", scopes: scopes, now: 20, source: route)
+      }
+      db.touchChinesePhraseUsage(reading: Self.reading, value: "按鍵", scopes: scopes, now: 30, source: .hidden)
+      db.importChinesePhraseUsages([(Self.reading, "按鍵", 7)], now: 40, source: .standard)
+      db.flush()
+    }
+    let reopened = try UserLearningDatabase(path: url.path)
+    let global = reopened.chinesePhraseUsages(reading: Self.reading, scope: "")
+    #expect(global.map(\.source) == [.standard, .custom, .hidden])
+    #expect(global.map(\.userCount) == [7, 2, 1])
+    #expect(global.map(\.updateTime) == [40, 20, 30])
+    let app = reopened.chinesePhraseUsages(reading: Self.reading, scope: "test.editor")
+    #expect(app.map(\.source) == [.custom, .hidden, .standard])
+    #expect(app.map(\.userCount) == [2, 1, 1])
+    #expect(app.map(\.updateTime) == [20, 30, 20])
+    #expect(reopened.deleteChinesePhraseUsage(reading: Self.reading, value: "按鍵"))
+    #expect(try reopened.rowCount(table: "chinese_phrase_usage") == 0)
+  }
 
   @Test
   func testSelection_CountsEachHomophoneIndependently() throws {
@@ -169,6 +240,19 @@ struct UserLearningDatabaseChinesePhraseTests {
   // MARK: - 匯入
 
   @Test
+  func testBatchQuery_KeepsReadingOrderAndSourceForSameText() throws {
+    let db = try UserLearningDatabase.inMemory()
+    let app = "test.editor"
+    let keys = ["ㄅㄨˊ-ㄕˋ", "ㄅㄨˋ-ㄕˋ"]
+    db.recordChinesePhraseSelection(reading: keys[0], value: "不是", scopes: [app], now: 1, source: .hidden)
+    db.recordChinesePhraseSelection(reading: keys[1], value: "不是", scopes: [app], now: 2, source: .standard)
+    let usages = db.chinesePhraseUsages(readings: [keys[1], "ㄅㄨ", keys[0]], scope: app)
+    #expect(usages.map(\.source) == [.standard, .hidden])
+    #expect(usages.map(\.reading) == [keys[1], keys[0]])
+    #expect(db.chinesePhraseUsages(readings: keys, scope: "").isEmpty)
+  }
+
+  @Test
   func testImport_KeepsMaxIsIdempotentAndCountsOnlyNewOrRaised() throws {
     let db = try UserLearningDatabase.inMemory()
     let first = db.importChinesePhraseUsages([
@@ -251,6 +335,48 @@ struct UserLearningDatabaseChinesePhraseTests {
   }
 
   // MARK: - 維護與清除
+
+  @Test
+  func testSupplementalWordsKeepOriginButShareTheCustomQuota() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite")
+    defer { Self.removeDatabaseFiles(at: url) }
+    do {
+      let db = try UserLearningDatabase(path: url.path)
+      db.importChinesePhraseUsages([(Self.reading, "暗鍵", 3)], now: 1, source: .supplemental)
+      db.importChinesePhraseUsages([(Self.reading, "按鍵", 2)], now: 1, source: .custom)
+      db.importChinesePhraseUsages([(Self.reading, "案件", 1)], now: 1)
+    }
+    let reopened = try UserLearningDatabase(path: url.path, policy: .init(keepTopPerScope: 1))
+    let all = reopened.chinesePhraseUsages(reading: Self.reading, scope: "")
+    #expect(all.map(\.source) == [.supplemental, .custom, .standard])
+    reopened.maintainChinesePhrasesOnClose(now: 2)
+    let retained = reopened.chinesePhraseUsages(reading: Self.reading, scope: "")
+    #expect(retained.map(\.value) == ["暗鍵", "案件"])
+    #expect(retained.map(\.source) == [.supplemental, .standard])
+  }
+
+  @Test
+  func testClosingPrunesEachSourceSeparatelyEvenAfterRecentMaintenance() throws {
+    let db = try UserLearningDatabase.inMemory(policy: .init(keepTopPerScope: 1))
+    let now = 20 * Self.day
+    db.bumpEnglishWord("apple", typedForm: "Apple", scopes: [""], now: 0)
+    db.importChinesePhraseUsages([
+      ("ㄒㄧㄥˊ", "行", 6), ("ㄏㄤˊ", "行", 1), ("ㄒㄧㄥˊ", "形", 4),
+    ], now: 0, source: .standard)
+    db.importChinesePhraseUsages([("ㄒㄧㄥˊ", "型", 4), ("ㄒㄧㄥˊ", "行", 1)], now: 0, source: .custom)
+    db.importChinesePhraseUsages([("ㄒㄧㄥˊ", "形", 8)], now: 0, source: .hidden)
+    db.decayAndPrune(now: now - 10)
+    let earlier = try db.metaValue("last_maintenance")
+    let before = db.chinesePhraseUsages(reading: "ㄒㄧㄥˊ", scope: "")
+    #expect(before.map(\.value) == ["形", "行", "型"])
+    #expect(db.chinesePhraseUsages(reading: "ㄏㄤˊ", scope: "").first?.userCount == 1)
+    db.maintainChinesePhrasesOnClose(now: now)
+    let after = db.chinesePhraseUsages(reading: "ㄒㄧㄥˊ", scope: "")
+    #expect(after.map(\.source) == [.hidden, .standard, .custom])
+    #expect(after.map(\.userCount) == [4, 3, 2])
+    #expect(db.englishWordUsage(word: "apple", scope: "")?.userCount == 1)
+    #expect(try db.metaValue("last_maintenance") == earlier)
+  }
 
   @Test
   func testMaintenance_HalvesOnceAtTwentyDaysAndHidesZeroCounts() throws {

@@ -330,7 +330,7 @@ extension InputHandlerProtocol {
   // MARK: Internal
 
   /// 就地替換目標段落並釘選；成功時（`learn` 為 true 且非 SecurityAgent）寫入解讀 token。
-  /// `learn` 為 true（使用者手動套用）時，釘選的各段也記為手動選字，供遞交時的中文長期學習判斷；
+  /// `learn` 為 true（使用者手動套用）時，成功釘選的中文段落也立即記入長期學習。
   /// 打字時自動重新套用記住的解讀（`learn` 為 false）不算手動選字（規格 F-2）。
   /// - Parameters:
   ///   - respectCursorPreference: true 時依 `moveCursorAfterSelectingCandidate` 決定游標；

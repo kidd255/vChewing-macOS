@@ -31,7 +31,7 @@ public final class UserLearningDatabase: @unchecked Sendable {
 
   // MARK: Public
 
-  public static let currentSchemaVersion = 2
+  public static let currentSchemaVersion = 3
 
   /// 日誌回呼；由上層（LangModelAssembly）注入 `vCLMLog`。
   nonisolated(unsafe) public static var logHandler: (@Sendable (String) -> ())?
@@ -103,16 +103,18 @@ public final class UserLearningDatabase: @unchecked Sendable {
   );
   CREATE INDEX IF NOT EXISTS idx_ip_lookup
     ON interpretation_preference (keyseq, context, scope, count DESC, update_time DESC);
+  """
+
+  private static let chinesePhraseSchemaSQL = """
   CREATE TABLE IF NOT EXISTS chinese_phrase_usage (
     scope       TEXT    NOT NULL,
+    source      INTEGER NOT NULL DEFAULT 0,
     reading     TEXT    NOT NULL,
     value       TEXT    NOT NULL,
     user_count  INTEGER NOT NULL,
     update_time REAL    NOT NULL,
-    PRIMARY KEY (scope, reading, value)
+    PRIMARY KEY (scope, reading, value, source)
   );
-  CREATE INDEX IF NOT EXISTS idx_cpu_rank
-    ON chinese_phrase_usage (scope, reading, user_count DESC, update_time DESC);
   """
 
   let queue: DispatchQueue
@@ -204,22 +206,46 @@ public final class UserLearningDatabase: @unchecked Sendable {
     try connection.exec("PRAGMA journal_mode=WAL;")
     try connection.exec("PRAGMA synchronous=NORMAL;")
     try connection.exec("PRAGMA busy_timeout=250;")
-    try connection.exec(Self.schemaSQL)
-    let storedVersion = try metaValueLocked("schema_version").flatMap(Int.init)
-    switch storedVersion {
-    case nil:
-      try setMetaLocked("schema_version", "\(Self.currentSchemaVersion)")
-      try setMetaLocked("last_maintenance", "0")
-    case let version? where version > Self.currentSchemaVersion:
-      throw LearningDBError.unsupportedSchemaVersion(version)
-    case let version? where version < Self.currentSchemaVersion:
-      // v1 → v2：新表已由上面的 CREATE TABLE IF NOT EXISTS 建立，既有資料不動。
-      try setMetaLocked("schema_version", "\(Self.currentSchemaVersion)")
-    default:
-      break
+    // 讓新增來源欄位、換主鍵、複製所有紀錄及更新版本同時生效，失敗時完整回復。
+    try connection.exec("BEGIN IMMEDIATE;")
+    do {
+      try connection.exec(Self.schemaSQL)
+      let storedVersion = try metaValueLocked("schema_version").flatMap(Int.init)
+      if let storedVersion, storedVersion > Self.currentSchemaVersion {
+        throw LearningDBError.unsupportedSchemaVersion(storedVersion)
+      }
+      try connection.exec(Self.chinesePhraseSchemaSQL)
+      if (storedVersion ?? 0) < 3, try !hasChinesePhraseSourceLocked() {
+        // v2 沒有區分詞庫。先保留未分類的紀錄，等候實際候選的來源。
+        try connection.exec("""
+        ALTER TABLE chinese_phrase_usage RENAME TO chinese_phrase_usage_v2;
+        \(Self.chinesePhraseSchemaSQL)
+        INSERT INTO chinese_phrase_usage (scope, reading, value, user_count, update_time, source)
+          SELECT scope, reading, value, user_count, update_time, \(ChinesePhraseSource.legacy.rawValue)
+          FROM chinese_phrase_usage_v2;
+        DROP TABLE chinese_phrase_usage_v2;
+        """)
+      }
+      try connection.exec("""
+      CREATE INDEX IF NOT EXISTS idx_cpu_rank
+        ON chinese_phrase_usage (scope, source, reading, user_count DESC, update_time DESC);
+      """)
+      if storedVersion == nil { try setMetaLocked("last_maintenance", "0") }
+      if storedVersion != Self.currentSchemaVersion {
+        try setMetaLocked("schema_version", "\(Self.currentSchemaVersion)")
+      }
+      try connection.exec("COMMIT;")
+    } catch {
+      try? connection.exec("ROLLBACK;")
+      throw error
     }
     try loadEnglishScopeLocked("")
     try loadInterpretationScopeLocked("")
     try loadChinesePhraseScopeLocked("")
+  }
+
+  private func hasChinesePhraseSourceLocked() throws -> Bool {
+    let query = try connection.prepare("SELECT 1 FROM pragma_table_info('chinese_phrase_usage') WHERE name = 'source';")
+    return try query.step()
   }
 }

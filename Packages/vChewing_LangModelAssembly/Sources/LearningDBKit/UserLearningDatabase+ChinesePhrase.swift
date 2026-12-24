@@ -13,23 +13,27 @@ import Foundation
 extension UserLearningDatabase {
   // MARK: Public
 
-  /// 每次手動選字只把選定的「讀音、字詞」在各範圍內的次數加一，並更新時間。
+  /// 每次手動選字只把選定的「來源、讀音、字詞」在各範圍內的次數加一，並更新時間。
   /// 次數飽和於 `maxLearnedCount`。同次數時，較新的紀錄排前。
-  public func recordChinesePhraseSelection(reading: String, value: String, scopes: [String], now: Double) {
+  public func recordChinesePhraseSelection(
+    reading: String, value: String, scopes: [String], now: Double,
+    source: ChinesePhraseSource = .standard
+  ) {
     guard !reading.isEmpty, !value.isEmpty else { return }
     let targets = Self.uniqueScopes(scopes)
     queue.sync {
       for scope in targets {
         ensureChinesePhraseScopeLoadedLocked(scope)
         var records = chinesePhraseCache[scope]?[reading] ?? []
-        let existingIndex = records.firstIndex { $0.value == value }
-        let ownCount = existingIndex.map { records[$0].userCount } ?? 0
+        let existingIndex = Self.usageIndex(in: records, value: value, source: source)
+        let old = existingIndex.map { records[$0] }
         let updated = ChinesePhraseUsage(
           scope: scope,
           reading: reading,
           value: value,
-          userCount: Self.saturatingIncrement(ownCount),
-          updateTime: now
+          userCount: Self.saturatingIncrement(old?.userCount ?? 0),
+          updateTime: now,
+          source: source == .legacy ? old?.source ?? .legacy : source
         )
         if let existingIndex {
           records[existingIndex] = updated
@@ -40,7 +44,7 @@ extension UserLearningDatabase {
         // 在同一個 sync 區塊內提交非同步寫入，確保寫入順序與快取更新順序一致。
         queue.async { [self] in
           do {
-            try writeChinesePhraseLocked(updated)
+            try writeChinesePhraseLocked(updated, replacing: old)
           } catch {
             Self.log("chinese phrase write failed for scope \(updated.scope): \(error)")
           }
@@ -52,33 +56,41 @@ extension UserLearningDatabase {
   /// 已有紀錄的範圍只更新時間（次數不變）；沒有紀錄的範圍不新增。
   /// - Returns: 是否至少更新了一個範圍。
   @discardableResult
-  public func touchChinesePhraseUsage(reading: String, value: String, scopes: [String], now: Double) -> Bool {
+  public func touchChinesePhraseUsage(
+    reading: String, value: String, scopes: [String], now: Double,
+    source: ChinesePhraseSource? = nil
+  ) -> Bool {
     guard !reading.isEmpty, !value.isEmpty else { return false }
     let targets = Self.uniqueScopes(scopes)
     return queue.sync {
       var touched = false
       for scope in targets {
         ensureChinesePhraseScopeLoadedLocked(scope)
-        guard var records = chinesePhraseCache[scope]?[reading],
-              let index = records.firstIndex(where: { $0.value == value })
-        else { continue }
-        let updated = ChinesePhraseUsage(
-          scope: scope,
-          reading: reading,
-          value: value,
-          userCount: records[index].userCount,
-          updateTime: now
-        )
-        records[index] = updated
-        chinesePhraseCache[scope, default: [:]][reading] = records
-        touched = true
-        queue.async { [self] in
-          do {
-            try writeChinesePhraseLocked(updated)
-          } catch {
-            Self.log("chinese phrase touch failed for scope \(updated.scope): \(error)")
+        guard var records = chinesePhraseCache[scope]?[reading] else { continue }
+        let indices: [Int]
+        if let source {
+          guard let index = Self.usageIndex(in: records, value: value, source: source) else { continue }
+          indices = [index]
+        } else {
+          indices = records.indices.filter { records[$0].value == value }
+        }
+        for index in indices {
+          let old = records[index]
+          let updated = ChinesePhraseUsage(
+            scope: scope, reading: old.reading, value: old.value, userCount: old.userCount,
+            updateTime: now, source: old.source == .legacy ? source ?? .legacy : old.source
+          )
+          records[index] = updated
+          touched = true
+          queue.async { [self] in
+            do {
+              try writeChinesePhraseLocked(updated, replacing: old)
+            } catch {
+              Self.log("chinese phrase touch failed for scope \(updated.scope): \(error)")
+            }
           }
         }
+        chinesePhraseCache[scope, default: [:]][reading] = records
       }
       return touched
     }
@@ -90,8 +102,19 @@ extension UserLearningDatabase {
       ensureChinesePhraseScopeLoadedLocked(scope)
       return (chinesePhraseCache[scope]?[reading] ?? []).sorted {
         if $0.userCount != $1.userCount { return $0.userCount > $1.userCount }
-        return $0.updateTime > $1.updateTime
+        if $0.updateTime != $1.updateTime { return $0.updateTime > $1.updateTime }
+        return $0.source.rawValue < $1.source.rawValue
       }
+    }
+  }
+
+  /// 多讀音查詢只進入佇列一次。依輸入的讀音順序串接，來源優先順序由語言模型處理。
+  public func chinesePhraseUsages(readings: [String], scope: String) -> [ChinesePhraseUsage] {
+    guard !readings.isEmpty else { return [] }
+    return queue.sync {
+      ensureChinesePhraseScopeLoadedLocked(scope)
+      guard let cached = chinesePhraseCache[scope], !cached.isEmpty else { return [] }
+      return readings.flatMap { cached[$0] ?? [] }
     }
   }
 
@@ -101,7 +124,8 @@ extension UserLearningDatabase {
   @discardableResult
   public func importChinesePhraseUsages(
     _ records: [(reading: String, value: String, count: Int)],
-    now: Double
+    now: Double,
+    source: ChinesePhraseSource = .standard
   ) -> Int {
     queue.sync {
       ensureChinesePhraseScopeLoadedLocked("")
@@ -112,16 +136,18 @@ extension UserLearningDatabase {
           guard !record.reading.isEmpty, !record.value.isEmpty, record.count > 0 else { continue }
           let count = Swift.min(record.count, Self.maxLearnedCount)
           var existing = chinesePhraseCache[""]?[record.reading] ?? []
-          let index = existing.firstIndex { $0.value == record.value }
-          let previousCount = index.map { existing[$0].userCount } ?? 0
+          let index = Self.usageIndex(in: existing, value: record.value, source: source)
+          let old = index.map { existing[$0] }
+          let previousCount = old?.userCount ?? 0
           let merged = ChinesePhraseUsage(
             scope: "",
             reading: record.reading,
             value: record.value,
             userCount: Swift.max(previousCount, count),
-            updateTime: now
+            updateTime: now,
+            source: source == .legacy ? old?.source ?? .legacy : source
           )
-          try writeChinesePhraseLocked(merged)
+          try writeChinesePhraseLocked(merged, replacing: old)
           if let index {
             existing[index] = merged
           } else {
@@ -194,7 +220,10 @@ extension UserLearningDatabase {
   /// 衰減至零的資料列仍可留在 SQLite，只有正數紀錄參與排序與最近使用時間的更新。
   func loadChinesePhraseScopeLocked(_ scope: String) throws {
     let statement = try connection.prepare(
-      "SELECT reading, value, user_count, update_time FROM chinese_phrase_usage WHERE scope = ?1 AND user_count > 0;"
+      """
+      SELECT reading, value, user_count, update_time, source
+      FROM chinese_phrase_usage WHERE scope = ?1 AND user_count > 0;
+      """
     )
     statement.bind(1, scope)
     var loaded: [String: [ChinesePhraseUsage]] = [:]
@@ -204,7 +233,8 @@ extension UserLearningDatabase {
         reading: statement.columnText(0),
         value: statement.columnText(1),
         userCount: statement.columnInt(2),
-        updateTime: statement.columnDouble(3)
+        updateTime: statement.columnDouble(3),
+        source: ChinesePhraseSource(rawValue: statement.columnInt(4)) ?? .legacy
       )
       loaded[usage.reading, default: []].append(usage)
     }
@@ -222,6 +252,22 @@ extension UserLearningDatabase {
   }
 
   // MARK: Private
+
+  /// 沒有來源的舊列在第一次確認來源後歸入該詞庫。若匯入檔缺少來源，
+  /// 依一般、自訂、隱藏的查找順序沿用既有來源，避免重新匯入時產生第二筆。
+  private static func usageIndex(
+    in records: [ChinesePhraseUsage], value: String, source: ChinesePhraseSource
+  ) -> Int? {
+    var fallback: Int?
+    for (index, row) in records.enumerated() where row.value == value {
+      if row.source == source { return index }
+      if row.source == .legacy || source == .legacy {
+        if let fallback, records[fallback].source.rawValue <= row.source.rawValue { continue }
+        fallback = index
+      }
+    }
+    return fallback
+  }
 
   private func ensureChinesePhraseScopeLoadedLocked(_ scope: String) {
     guard chinesePhraseCache[scope] == nil else { return }
@@ -264,21 +310,34 @@ extension UserLearningDatabase {
   }
 
   /// 以快取算好的絕對值寫入（次數與時間皆以 `usage` 為準）。
-  private func writeChinesePhraseLocked(_ usage: ChinesePhraseUsage) throws {
-    let statement = try connection.prepare(
-      """
-      INSERT INTO chinese_phrase_usage (scope, reading, value, user_count, update_time)
-      VALUES (?1, ?2, ?3, ?4, ?5)
-      ON CONFLICT (scope, reading, value) DO UPDATE SET
+  private func writeChinesePhraseLocked(_ usage: ChinesePhraseUsage, replacing old: ChinesePhraseUsage?) throws {
+    let statement: SQLiteStatement
+    if let old, old.source == .legacy, usage.source != .legacy {
+      // 換來源時在同一條 SQL 更新主鍵與計數，也能覆蓋目標來源已衰減至零的舊列。
+      // WHERE 須使用原本的 UTF-8 寫法，不能假設與這次選字逐位元組相同。
+      statement = try connection.prepare("""
+      UPDATE OR REPLACE chinese_phrase_usage
+      SET reading = ?2, value = ?3, user_count = ?4, update_time = ?5, source = ?6
+      WHERE scope = ?1 AND reading = ?7 AND value = ?8 AND source = ?9;
+      """)
+      statement.bind(7, old.reading)
+      statement.bind(8, old.value)
+      statement.bind(9, old.source.rawValue)
+    } else {
+      statement = try connection.prepare("""
+      INSERT INTO chinese_phrase_usage (scope, reading, value, user_count, update_time, source)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+      ON CONFLICT (scope, reading, value, source) DO UPDATE SET
         user_count = excluded.user_count,
         update_time = excluded.update_time;
-      """
-    )
+      """)
+    }
     statement.bind(1, usage.scope)
     statement.bind(2, usage.reading)
     statement.bind(3, usage.value)
     statement.bind(4, usage.userCount)
     statement.bind(5, usage.updateTime)
+    statement.bind(6, usage.source.rawValue)
     try statement.run()
   }
 }

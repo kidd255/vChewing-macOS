@@ -77,6 +77,7 @@ extension LMAssembly.LMInstantiator {
 
   /// 關閉學習資料庫（等待寫入佇列清空）。
   public static func closeLearningDatabase() {
+    mtxLearningDB.value?.maintainChinesePhrasesOnClose(now: Date().timeIntervalSince1970)
     mtxLearningDB.value?.flush()
     mtxLearningDB.value = nil
     mtxLearningDBPath.value = nil

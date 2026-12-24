@@ -65,8 +65,9 @@ extension SessionProtocol {
     inputHandler.currentLM.insertTemporaryData(
       unigram: .init(
         keyArray: userPhrase.keyArray,
-        value: userPhrase.value,
-        score: userPhrase.weight ?? 0
+        current: userPhrase.value,
+        probability: userPhrase.weight ?? 0,
+        origin: .custom
       ),
       isFiltering: addToFilter
     )
@@ -388,8 +389,9 @@ extension SessionProtocol {
     inputMode.langModel.insertTemporaryData(
       unigram: .init(
         keyArray: userPhrase.keyArray,
-        value: userPhrase.value,
-        score: userPhrase.weight ?? 0
+        current: userPhrase.value,
+        probability: userPhrase.weight ?? 0,
+        origin: .custom
       ),
       isFiltering: action == .toFilter
     )

@@ -37,7 +37,7 @@ extension Homa {
     public init(from target: Assembler) {
       self.config = target.config.hardCopy
       self.revisableKeyCount = target.revisableKeyCount
-      self.appendBoundary = target.appendBoundary
+      self.fixedRanges = target.fixedRanges
       self.gramQuerier = target.gramQuerier
       self.gramAvailabilityChecker = target.gramAvailabilityChecker
       self.perceptor = target.perceptor
@@ -61,8 +61,8 @@ extension Homa {
     public var perceptor: BehaviorPerceptor?
     /// 自動組句時允許回改的尾端讀音數。預設不限制，以保留一般斷詞用途。
     public var revisableKeyCount: Int?
-    /// 尾端新讀音加入時已經固定的範圍。該次的文脈建議仍可參與新詞選擇。
-    internal var appendBoundary: Int?
+    /// 以讀音為座標。當次編輯保留下來的區間也限制隨後的自動建議。
+    internal var fixedRanges: [Range<Int>] = []
     /// 組態設定。
     public private(set) var config = Config()
 
@@ -153,7 +153,12 @@ extension Homa {
     /// 最近一次的組句結果陣列也會被清空。游標跳轉換算表也會被清空。
     public func clear() {
       config.clear()
-      appendBoundary = nil
+      fixedRanges.removeAll(keepingCapacity: true)
+      invalidateGramQueryCache()
+    }
+
+    /// 詞頻變動時只讓新查詢重新讀取排序，保留既有節點與手選邊界。
+    public func invalidateGramQueryCache() {
       gramQueryCache.removeAll(keepingCapacity: true)
       gramQueryCacheOrder.removeAll(keepingCapacity: true)
     }
@@ -360,10 +365,7 @@ extension Homa {
     }
 
     private func assignNodes(updateExisting: Bool, windowEnd: Int) throws {
-      if updateExisting {
-        gramQueryCache.removeAll(keepingCapacity: true)
-        gramQueryCacheOrder.removeAll(keepingCapacity: true)
-      }
+      if updateExisting { invalidateGramQueryCache() }
       var maxSegLength = maxSegLength
       let rangeOfPositions: Range<Int>
       if updateExisting {
@@ -413,10 +415,8 @@ extension Homa {
       }
       queryBuffer.removeAll() // 手動清理，免得 ARC 拖時間。
       guard nodesChangedCounter != 0 else { throw Homa.Exception.noNodesAssigned }
-      // 詞庫更新須讓整句反映新資料，插入或刪除只沿用編輯點之前的內容。
-      let appending = !updateExisting && windowEnd == length && cursor < length
-        && assembledSentence.totalKeyCount == cursor
-      assemble(unchangedThrough: updateExisting ? 0 : cursor, windowEnd: windowEnd, appending: appending)
+      // 詞庫更新時完整重查。插入或刪除時傳入編輯點，讓組句器定位兩側保留下來的詞。
+      assemble(unchangedThrough: updateExisting ? 0 : cursor, windowEnd: windowEnd, refreshing: updateExisting)
     }
 
     /// 生成所有節點的覆寫狀態鏡照。
@@ -586,6 +586,24 @@ extension Homa.Assembler {
       ((location - delta + 1) ... maxSegLength).forEach { theLength in
         segments[delta][theLength] = nil
       }
+    }
+  }
+
+  /// 選字時才補入候選。若只有隱藏層收錄此區間，為這次組字建立節點，不寫入詞庫快取。
+  public func supplyCandidate(_ gram: Homa.Gram, startingAt start: Int) {
+    let span = gram.segLength
+    guard gram.isUnigram, span > 0, span <= maxSegLength, segments.indices.contains(start),
+          start + span <= keys.count else { return }
+    let readings = keys[start ..< start + span]
+    let node = segments[start][span]
+    // 既有節點可能來自部分匹配。新增讀音則必須與每一格的輸入或替代讀音吻合。
+    guard node?.allActualKeyArraysCached.contains(gram.keyArray) == true ||
+      zip(readings, gram.keyArray).allSatisfy({ $0.allValues.contains($1) }) else { return }
+    if let node {
+      guard !node.grams.contains(where: { $0.keyArray == gram.keyArray && $0.current == gram.current }) else { return }
+      node.syncingGrams(from: node.grams + [gram])
+    } else {
+      segments[start][span] = .init(keyArray: readings.map(\.first), grams: [gram])
     }
   }
 }

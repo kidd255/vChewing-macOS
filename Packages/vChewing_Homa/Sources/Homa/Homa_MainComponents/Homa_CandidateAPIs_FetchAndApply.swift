@@ -5,16 +5,6 @@
 // MARK: - Extending Assembler for Candidates (Fetch).
 
 extension Homa.Assembler {
-  /// 將候選清單專用的單元圖補到相同讀音的節點尾端，不改變目前選字或詞庫快取。
-  public func supplyCandidate(_ gram: Homa.Gram, startingAt start: Int) {
-    guard gram.isUnigram, segments.indices.contains(start),
-          let node = segments[start][gram.segLength],
-          node.allActualKeyArraysCached.contains(gram.keyArray),
-          !node.grams.contains(where: { $0.keyArray == gram.keyArray && $0.current == gram.current })
-    else { return }
-    node.syncingGrams(from: node.grams + [gram])
-  }
-
   /// 規定候選字陣列內容的獲取範圍類型：
   /// - all: 不只包含其它兩類結果，還允許游標穿插候選字。
   /// - beginAt: 僅獲取從當前游標位置開始的節點內的候選字。
@@ -25,10 +15,12 @@ extension Homa.Assembler {
   /// 位於組字器的（文字輸入順序的）最前方（也就是游標位置的數值是最大合規數值）的
   /// 話，那麼這裡會對 location 的位置自動減去 1、以免去在呼叫該函式後再處理的麻煩。
   /// - Parameter location: 游標位置，必須是顯示的游標位置、不得做任何事先糾偏處理。
+  /// - Parameter includeUnlearnedHidden: 選字窗會另行合併隱藏層，宜排除未學過的隱藏代表。
   /// - Returns: 候選字音配對陣列。
   public func fetchCandidates(
     at givenLocation: Int? = nil,
-    filter givenFilter: CandidateFetchFilter = .all
+    filter givenFilter: CandidateFetchFilter = .all,
+    includeUnlearnedHidden: Bool = true
   )
     -> [Homa.CandidatePairWeighted] {
     var result = [Homa.CandidatePairWeighted]()
@@ -48,6 +40,7 @@ extension Homa.Assembler {
       let theNode = theAnchor.node
       theNode.grams.forEach { gram in
         guard gram.previous == nil else { return } // 不要讓雙元圖的結果出現在選字窗內。
+        if !includeUnlearnedHidden, gram.origin == .hidden, (gram.selection?.count ?? 0) == 0 { return }
         switch filter {
         case .all:
           // 得加上這道篩選，不然會出現很多無效結果。
@@ -90,6 +83,8 @@ extension Homa.Assembler {
   ///   - overrideType: 指定覆寫行為。
   ///   - isExplicitlyOverridden: 是否視為使用者明確覆寫，而非自動機制。
   ///   - minimumLocation: 自動建議不得跨過的讀音位置。手動選字預設不限。
+  ///   - maximumLocation: 自動建議的結束位置上限，不含此位置。
+  ///   - startingAt: 選字窗對應的確切起點，避免重複讀音時選到另一個重疊詞。
   /// - Throws: 如果沒有找到相符的節點或無法覆寫，拋出適當的異常。
   public func overrideCandidate(
     _ candidate: Homa.CandidatePair,
@@ -98,6 +93,8 @@ extension Homa.Assembler {
     isExplicitlyOverridden: Bool = false,
     enforceRetokenization: Bool = false,
     minimumLocation: Int = 0,
+    maximumLocation: Int? = nil,
+    startingAt targetStart: Int? = nil,
     perceptionHandler: ((Homa.PerceptionIntel) -> ())? = nil
   ) throws {
     try overrideCandidateAgainst(
@@ -109,6 +106,8 @@ extension Homa.Assembler {
       isExplicitlyOverridden: isExplicitlyOverridden,
       enforceRetokenization: enforceRetokenization,
       minimumLocation: minimumLocation,
+      maximumLocation: maximumLocation,
+      targetStart: targetStart,
       perceptionHandler: perceptionHandler
     )
   }
@@ -139,6 +138,7 @@ extension Homa.Assembler {
   /// - Parameters:
   ///   - candidate: 指定用來覆寫為的候選字（字串）。
   ///   - minimumLocation: 允許的最早起點，避免實際詞長超出自動建議的可修改範圍。
+  ///   - maximumLocation: 允許的最晚終點，不含此位置。
   ///   - location: 游標位置。
   ///   - overrideType: 指定覆寫行為。
   ///   - isExplicitlyOverridden: 是否視為使用者明確覆寫，而非自動機制。
@@ -150,6 +150,7 @@ extension Homa.Assembler {
     isExplicitlyOverridden: Bool = false,
     enforceRetokenization: Bool = false,
     minimumLocation: Int = 0,
+    maximumLocation: Int? = nil,
     perceptionHandler: ((Homa.PerceptionIntel) -> ())? = nil
   ) throws {
     try overrideCandidateAgainst(
@@ -161,6 +162,7 @@ extension Homa.Assembler {
       isExplicitlyOverridden: isExplicitlyOverridden,
       enforceRetokenization: enforceRetokenization,
       minimumLocation: minimumLocation,
+      maximumLocation: maximumLocation,
       perceptionHandler: perceptionHandler
     )
   }
@@ -184,6 +186,8 @@ extension Homa.Assembler {
     isExplicitlyOverridden: Bool,
     enforceRetokenization: Bool,
     minimumLocation: Int = 0,
+    maximumLocation: Int? = nil,
+    targetStart: Int? = nil,
     perceptionHandler: ((Homa.PerceptionIntel) -> ())? = nil
   ) throws {
     let location = max(min(location, keys.count), 0) // 防呆
@@ -205,6 +209,8 @@ extension Homa.Assembler {
     var lastError: Homa.Exception?
 
     for anchor in arrOverlappedNodes where anchor.location >= minimumLocation {
+      if let targetStart, anchor.location != targetStart { continue }
+      if let maximumLocation, anchor.location + anchor.node.segLength > maximumLocation { continue }
       // 如果提供了keyArray，確認該節點包含這個keyArray
       if let keyArray, !anchor.node.allActualKeyArraysCached.contains(keyArray) {
         continue
@@ -246,7 +252,10 @@ extension Homa.Assembler {
 
     defer {
       // 使用者可回到前文改選。候選可能從游標前方開始，故以實際起點為界。
-      let currentAssembled = assemble(unchangedThrough: overridden.location)
+      let currentAssembled = assemble(
+        unchangedThrough: overridden.location,
+        replacing: overridden.location ..< overridden.location + overridden.node.segLength
+      )
       if shouldObserve {
         let intel = Homa.makePerceptionIntel(
           previouslyAssembled: previouslyAssembled,
@@ -268,7 +277,9 @@ extension Homa.Assembler {
         )
 
     for i in overriddenRange {
-      let overlappingNodes = fetchOverlappingNodes(at: i)
+      let overlappingNodes = fetchOverlappingNodes(at: i).filter {
+        $0.location >= minimumLocation && $0.location + $0.node.segLength <= (maximumLocation ?? length)
+      }
 
       if enforceRetokenization {
         let overriddenNodeRef = overridden.node

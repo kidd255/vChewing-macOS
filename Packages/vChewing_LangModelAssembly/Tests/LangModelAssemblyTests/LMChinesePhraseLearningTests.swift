@@ -307,4 +307,194 @@ struct LMChinesePhraseLearningTests {
     #expect(grams.first?.current == "按鍵")
     #expect(grams.first?.keyArray == Self.anJian)
   }
+
+  @Test
+  func testSupplementalCustomPhraseRequiresExplicitSelectionAndRespectsUserDataGuards() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    LM.useInMemoryLearningDatabase()
+    defer { LM.closeLearningDatabase() }
+    let db = try #require(LM.learningDB)
+    let keys = ["ㄐㄧㄚˇ", "ㄧˇ", "ㄅㄧㄥˇ"]
+    let reading = keys.joined(separator: "-")
+    let lm = LM().setOptions {
+      $0.isChinesePhraseLearningEnabled = true
+      $0.currentAppScope = "editor"
+    }
+    #expect(values(lm, keys).isEmpty)
+    lm.touchChinesePhraseUsage(keyArray: keys, value: "甲乙丙", origin: .custom)
+    #expect(values(lm, keys).isEmpty)
+    lm.memorizeChinesePhraseSelection(keyArray: keys, value: "甲乙丙", origin: .custom)
+    #expect(lm.hasUnigramsForFast(keyArray: keys))
+    #expect(lm.unigramsFor(keyArray: keys).first?.origin == .custom)
+    lm.memorizeChinesePhraseSelection(keyArray: keys, value: "甲乙丙", origin: .custom)
+    #expect(lm.unigramsFor(keyArray: keys).first?.selection?.count == 2)
+    #expect(db.chinesePhraseUsages(reading: reading, scope: "").map(\.source) == [.supplemental])
+    #expect(db.chinesePhraseUsages(reading: reading, scope: "editor").isEmpty)
+    lm.setOptions { $0.bypassUserPhrasesData = true }
+    #expect(values(lm, keys).isEmpty)
+    lm.memorizeChinesePhraseSelection(keyArray: keys, value: "甲乙丙", origin: .custom)
+    lm.setOptions { $0.bypassUserPhrasesData = false }
+    #expect(lm.unigramsFor(keyArray: keys).first?.selection?.count == 2)
+    lm.insertTemporaryData(unigram: .init(keyArray: keys, value: "甲乙丙", score: 0), isFiltering: true)
+    #expect(values(lm, keys).isEmpty)
+    lm.memorizeChinesePhraseSelection(keyArray: keys, value: "甲乙丙", origin: .custom)
+    #expect(db.chinesePhraseUsages(reading: reading, scope: "").map(\.userCount) == [2])
+  }
+
+  @Test
+  func testDuplicateRetainsOriginalScoreAndExternalLexicalCount() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("merge-\(UUID().uuidString).sqlite")
+    defer {
+      LM.unloadExternalLexicon()
+      try? FileManager.default.removeItem(at: url)
+    }
+    try LMAssembly.LMExternalLexicon.Writer.write(
+      to: url.path, mode: "imeModeCHT", source: "test", converterVersion: "AsusBaseLexiconConverter/1",
+      zhuyin: [
+        ("ㄢˋ-ㄐㄧㄢˋ", "案件", log10(0.9), .main), ("ㄢˋ-ㄐㄧㄢˋ", "按鍵", log10(0.1), .main),
+      ], english: []
+    )
+    try #require(LM.loadExternalLexicon(path: url.path, expectedMode: "imeModeCHT"))
+    let lm = makeInstance(appScope: "")
+    let grams = lm.unigramsFor(keyArray: Self.anJian)
+    #expect(grams.map(\.current) == ["案件", "按鍵", "暗箭"])
+    #expect(grams.first?.probability == -4.624)
+    #expect(grams.first?.lexicalCount == 9)
+  }
+
+  @Test
+  func testImportedRowsAdoptTheirSourceWithoutRevivingDisabledOrDeletedWords() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    let fixture = try LMExternalLexiconTests.makeFixture(zhuyin: [
+      ("ㄢˋ-ㄐㄧㄢˋ", "案件", -2, .main),
+      ("ㄢˋ-ㄐㄧㄢˋ", "岸見", -6, .hidden),
+    ], english: [])
+    LM.useInMemoryLearningDatabase()
+    defer {
+      LM.unloadExternalLexicon()
+      LM.closeLearningDatabase()
+      fixture.cleanup()
+    }
+    try #require(LM.loadExternalLexicon(path: fixture.path, expectedMode: "imeModeCHT"))
+    let lm = LM().setOptions {
+      $0.isChinesePhraseLearningEnabled = true
+      $0.currentAppScope = "editor"
+    }
+    lm.replaceData(textData: "暗箭 ㄢˋ-ㄐㄧㄢˋ -3\n", for: .thePhrases, save: false)
+    let db = try #require(LM.learningDB)
+    let reading = Self.anJian.joined(separator: "-")
+    #expect(lm.importChinesePhraseUsages([
+      .init(keyArray: Self.anJian, value: "暗箭", userCount: 2),
+      .init(keyArray: Self.anJian, value: "岸見", userCount: 3),
+    ]) == 2)
+    #expect(lm.unigramsFor(keyArray: Self.anJian).first?.origin == .hidden)
+    lm.touchChinesePhraseUsage(keyArray: Self.anJian, value: "岸見")
+    lm.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "暗箭", origin: .custom)
+    let usages = db.chinesePhraseUsages(reading: reading, scope: "")
+    #expect(Set(usages.map(\.source)) == [.custom, .hidden])
+    #expect(usages.allSatisfy { $0.userCount == 3 })
+    #expect(db.chinesePhraseUsages(reading: reading, scope: "editor").isEmpty)
+    #expect(values(lm, Self.anJian).first == "暗箭")
+    lm.replaceData(textData: "", for: .thePhrases, save: false)
+    #expect(values(lm, Self.anJian) == ["岸見", "案件"])
+    lm.setOptions { $0.isExternalLexiconEnabled = false }
+    #expect(values(lm, Self.anJian).isEmpty)
+    // 過期的候選選取事件不應把停用或刪除的詞轉存為補入的新詞。
+    lm.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "岸見", origin: .hidden)
+    lm.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "暗箭", origin: .custom)
+    #expect(values(lm, Self.anJian).isEmpty)
+  }
+
+  @Test
+  func testSourceRepresentativesRespectAppPrecedenceThenCountAndRecency() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    let fixture = try LMExternalLexiconTests.makeFixture(zhuyin: [
+      ("ㄢˋ-ㄐㄧㄢˋ", "案件", -2, .main),
+      ("ㄢˋ-ㄐㄧㄢˋ", "按鍵", -4, .main),
+      ("ㄢˋ-ㄐㄧㄢˋ", "岸見", -6, .hidden),
+    ], english: [])
+    LM.useInMemoryLearningDatabase()
+    defer {
+      LM.unloadExternalLexicon()
+      LM.closeLearningDatabase()
+      fixture.cleanup()
+    }
+    try #require(LM.loadExternalLexicon(path: fixture.path, expectedMode: "imeModeCHT"))
+    let lm = LM().setOptions {
+      $0.isChinesePhraseLearningEnabled = true
+      $0.currentAppScope = "app"
+    }
+    lm.replaceData(textData: "暗箭 ㄢˋ-ㄐㄧㄢˋ -3\n", for: .thePhrases, save: false)
+    let db = try #require(LM.learningDB)
+    let reading = Self.anJian.joined(separator: "-")
+    let now = Date().timeIntervalSince1970
+    // 一般來源先選程式專屬的「案件」，不可讓全域二十次的「按鍵」跨過它。
+    db.recordChinesePhraseSelection(reading: reading, value: "案件", scopes: ["app"], now: now)
+    db.importChinesePhraseUsages([(reading, "按鍵", 20)], now: now)
+    db.importChinesePhraseUsages([(reading, "暗箭", 2)], now: now, source: .custom)
+    db.importChinesePhraseUsages([(reading, "岸見", 2)], now: now, source: .hidden)
+    // 自訂和隱藏的次數與時間完全相同，保留先命中的自訂代表。
+    let winner = try #require(lm.unigramsFor(keyArray: Self.anJian).first)
+    #expect(winner.current == "暗箭")
+    #expect(winner.origin == .custom)
+    #expect(winner.selection?.count == 2)
+    #expect(values(lm, Self.anJian).contains("按鍵"))
+    lm.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "岸見")
+    let hidden = try #require(lm.unigramsFor(keyArray: Self.anJian).first)
+    #expect(hidden.origin == .hidden)
+    #expect(hidden.selection?.count == 3)
+    #expect(db.chinesePhraseUsages(reading: reading, scope: "app").map(\.value) == ["案件"])
+    lm.setOptions { $0.currentAppScope = "other" }
+    #expect(values(lm, Self.anJian).first == "按鍵")
+  }
+
+  @Test
+  func testHiddenOnlyReadingCanBeLearnedAndFiltered() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    let fixture = try LMExternalLexiconTests.makeFixture(zhuyin: [
+      ("ㄢˋ-ㄐㄧㄢˋ", "暗鍵", -7, .hidden),
+      ("ㄢˋ-ㄐㄧㄢˋ", "岸見", -8, .hidden),
+    ], english: [])
+    LM.useInMemoryLearningDatabase()
+    defer {
+      LM.unloadExternalLexicon()
+      LM.closeLearningDatabase()
+      fixture.cleanup()
+    }
+    try #require(LM.loadExternalLexicon(path: fixture.path, expectedMode: "imeModeCHT"))
+    let lm = LM().setOptions { $0.isChinesePhraseLearningEnabled = true }
+    let alternatives: [Homa.PossibleKey] = [.multipleKeys(["ㄢ", "ㄢˋ"]), .singleKey("ㄐㄧㄢˋ")]
+    #expect(lm.hasUnigramsForFast(keyArray: Self.anJian))
+    #expect(lm.unigramsFor(keyArray: Self.anJian).first?.origin == .hidden)
+    #expect(values(lm, Self.anJian) == ["暗鍵"])
+    lm.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "岸見")
+    #expect(lm.unigramsFor(keyArray: alternatives, partiallyMatch: false).first?.current == "岸見")
+    #expect(lm.unigramsFor(keyArray: Self.anJian).first?.selection?.count == 1)
+    lm.insertTemporaryData(unigram: .init(keyArray: Self.anJian, value: "岸見"), isFiltering: true)
+    #expect(lm.unigramsFor(keyArray: alternatives, partiallyMatch: false).map(\.current) == ["暗鍵"])
+    lm.setOptions { $0.isExternalLexiconEnabled = false }
+    #expect(values(lm, Self.anJian).isEmpty)
+  }
+
+  @Test
+  func testAlternativeReadingsRetainSameWordAndItsOwnUsage() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    LM.useInMemoryLearningDatabase()
+    defer { LM.closeLearningDatabase() }
+    let lm = LM().setOptions { $0.isChinesePhraseLearningEnabled = true }
+    let first = ["ㄅㄨˊ", "ㄕˋ"]
+    let second = ["ㄅㄨˋ", "ㄕˋ"]
+    for keys in [first, second] {
+      lm.insertTemporaryData(unigram: .init(keyArray: keys, value: "不是", score: -3), isFiltering: false)
+    }
+    lm.memorizeChinesePhraseSelection(keyArray: second, value: "不是")
+    let alternatives: [Homa.PossibleKey] = [.multipleKeys([first[0], second[0]]), .singleKey("ㄕˋ")]
+    let grams = lm.unigramsFor(keyArray: alternatives, partiallyMatch: false).filter { $0.current == "不是" }
+    #expect(grams.map(\.keyArray) == [second, first])
+    #expect(grams.map { $0.selection?.count } == [1, nil])
+    lm.insertTemporaryData(unigram: .init(keyArray: second, value: "不是"), isFiltering: true)
+    let remaining = lm.unigramsFor(keyArray: alternatives, partiallyMatch: false)
+    #expect(remaining.filter { $0.current == "不是" }.map(\.keyArray) == [first])
+  }
 }

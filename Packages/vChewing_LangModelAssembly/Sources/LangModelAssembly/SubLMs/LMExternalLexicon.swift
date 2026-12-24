@@ -14,7 +14,7 @@ extension LMAssembly {
   /// 外部詞庫（子專案 E）的唯讀載入器。
   ///
   /// 詞庫為自有格式的 SQLite 檔，分主層與隱藏層：主層併入 `unigramsFor` 參與組句，
-  /// 隱藏層只在候選清單末端出現。檔案一律以 `journal_mode=DELETE` 產生，
+  /// 隱藏層可提供缺詞區間或已學習的候選。檔案一律以 `journal_mode=DELETE` 產生，
   /// 因此不會有 `-wal`／`-shm` 旁檔（沙盒下開檔面板只授權主檔，旁檔讀不到會導致開檔失敗）。
   public nonisolated final class LMExternalLexicon {
     // MARK: Lifecycle
@@ -30,6 +30,8 @@ extension LMAssembly {
       }
       self.db = opened.db
       self.meta = opened.meta
+      self.tierTotals = opened.meta.converterVersion == "AsusBaseLexiconConverter/1"
+        ? Self.frequencyScales(db: opened.db) : [:]
     }
 
     deinit {
@@ -77,8 +79,8 @@ extension LMAssembly {
           guard sqlite3_bind_text(statement, 1, keyChain, -1, Self.transient) == SQLITE_OK else { continue }
           while sqlite3_step(statement) == SQLITE_ROW {
             guard let rawValue = sqlite3_column_text(statement, 0) else { continue }
-            result.append(Homa.Gram(
-              keyArray: keyArray, value: String(cString: rawValue), score: sqlite3_column_double(statement, 1)
+            result.append(makeGram(
+              keys: keyArray, value: String(cString: rawValue), score: sqlite3_column_double(statement, 1), tier: tier
             ))
           }
         }
@@ -109,10 +111,10 @@ extension LMAssembly {
           guard let rawKey = sqlite3_column_text(statement, 0),
                 let rawValue = sqlite3_column_text(statement, 1) else { return }
           result.append(
-            Homa.Gram(
-              keyArray: String(cString: rawKey).components(separatedBy: "-"),
+            makeGram(
+              keys: String(cString: rawKey).components(separatedBy: "-"),
               value: String(cString: rawValue),
-              score: sqlite3_column_double(statement, 2)
+              score: sqlite3_column_double(statement, 2), tier: .main
             )
           )
         }
@@ -176,6 +178,37 @@ extension LMAssembly {
     )
 
     private let db: OpaquePointer
+    private let tierTotals: [Tier: Double]
+
+    // 第 1 版轉換器各層分別儲存 log10(count / total)，未保留 total。
+    // 含一次詞的層可從最小值還原。遇到截底或無法對應整數的列，保留原分數供後備排序。
+    private static func frequencyScales(db: OpaquePointer) -> [Tier: Double] {
+      var result = [Tier: Double]()
+      forEachRow(
+        db: db, sql: "SELECT tier, MIN(score) FROM zhuyin_entries GROUP BY tier;", bind: { _ in }
+      ) { statement in
+        guard let tier = Tier(rawValue: Int(sqlite3_column_int(statement, 0))) else { return }
+        let minimum = sqlite3_column_double(statement, 1)
+        guard minimum > -9.4, minimum <= 0 else { return }
+        let total = pow(10.0, -minimum)
+        guard abs(total.rounded() - total) < 0.00001 else { return }
+        result[tier] = total.rounded()
+      }
+      return result
+    }
+
+    private func makeGram(keys: [String], value: String, score: Double, tier: Tier) -> Homa.Gram {
+      let count = tierTotals[tier].flatMap { total -> Double? in
+        let estimate = total * pow(10.0, score)
+        guard estimate.rounded() >= 1, estimate.rounded() <= total,
+              abs(estimate.rounded() - estimate) < 0.00001 else { return nil }
+        return estimate.rounded()
+      }
+      return Homa.Gram(
+        keyArray: keys, current: value, probability: score, origin: tier == .hidden ? .hidden : .standard,
+        lexicalCount: count
+      )
+    }
     private let queue = DispatchQueue(label: "LMExternalLexicon.\(UUID().uuidString)")
 
     /// 先以一般唯讀模式開檔；讀 meta 失敗就改以 `immutable=1` 重來一次。

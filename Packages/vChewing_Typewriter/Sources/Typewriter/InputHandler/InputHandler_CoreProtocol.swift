@@ -52,8 +52,7 @@ public protocol InputHandlerProtocol: AnyObject {
   var strCodePointBuffer: String { get set } // 內碼輸入專用組碼區
   var calligrapher: String { get set } // 磁帶專用組筆區
   var mixedAlphanumericalBuffer: String { get set } // 混輸暫存 ASCII 緩衝區
-  /// 每個節點最後一次手選的候選。相同詞在同一句出現多次時分開計算。
-  /// 供中文長期選字學習區分手動選字與 Tab 輪替（Homa 的輪替也會把節點標為 explicit）。
+  /// 已在選字時寫入學習紀錄的節點。送出時不再更新這些字詞的時間。
   var manuallySelectedPhraseKeys: [FIUUID: Homa.CandidatePair] { get set }
   var composer: Tekkon.Composer { get set } // 注拼槽
   var assembler: Homa.Assembler { get set } // 組字器
@@ -307,12 +306,15 @@ extension InputHandlerProtocol {
 
     let preservedSentenceBeforeConsolidation = assembler.assembledSentence
     let preservedCursorPosition = actualNodeCursorPosition
+    let start = homaCandidateCursorType == .placedFront
+      ? assembler.cursor - theCandidate.segLength : assembler.cursor
+    let fragments = splitFragments(
+      of: preservedSentenceBeforeConsolidation, around: start ..< start + theCandidate.segLength
+    )
     // 隱藏層只在選取時加入對應的節點。預覽結束時會還原整個組字器。
     if !fetchRawQueriedCandidatesFromAssembler().contains(where: { $0.pair == theCandidate }),
        let hidden = currentLM.hiddenExternalUnigramsFor(keyArray: theCandidate.keyArray)
        .first(where: { $0.current == theCandidate.value }) {
-      let start = homaCandidateCursorType == .placedFront
-        ? assembler.cursor - theCandidate.segLength : assembler.cursor
       assembler.supplyCandidate(hidden, startingAt: start)
     }
 
@@ -330,7 +332,10 @@ extension InputHandlerProtocol {
       if explicitlyChosen, overrideTaskResult,
          let hit = assembler.assembledSentence.findGram(at: preservedCursorPosition),
          hit.gram.isExplicit, hit.gram.asCandidatePair == theCandidate {
-        noteManualPhraseSelection(keyArray: theCandidate.keyArray, value: theCandidate.value, at: hit.range.lowerBound)
+        noteManualPhraseSelection(
+          keyArray: theCandidate.keyArray, value: theCandidate.value, at: hit.range.lowerBound,
+          fragments: fragments
+        )
       }
     }
     if pomSuggestion != nil {
@@ -340,8 +345,10 @@ extension InputHandlerProtocol {
         at: actualNodeCursorPosition,
         overrideType: .withSpecified,
         isExplicitlyOverridden: explicitlyChosen,
-        enforceRetokenization: true
+        enforceRetokenization: true,
+        startingAt: start
       )
+      if overrideTaskResult { restoreSplitFragments(fragments) }
     }
     // 若無 POM 建議或覆寫失敗，走原有覆寫流程
     if !overrideTaskResult {
@@ -356,7 +363,8 @@ extension InputHandlerProtocol {
           theCandidate, at: actualNodeCursorPosition,
           overrideType: .withSpecified,
           isExplicitlyOverridden: explicitlyChosen,
-          enforceRetokenization: enforce
+          enforceRetokenization: enforce,
+          startingAt: start
         ) { perceptionIntel in
           if attempt % 2 == 1 {
             pomObservationPrimary = perceptionIntel
@@ -393,6 +401,7 @@ extension InputHandlerProtocol {
         }
       }
       if !overrideTaskResult { return }
+      restoreSplitFragments(fragments)
       pomObservation = pomObservation2ndary ?? pomObservationPrimary
       if let adjustedObservation = Homa.makePerceptionIntel(
         previouslyAssembled: preservedSentenceBeforeConsolidation,
@@ -702,10 +711,10 @@ extension InputHandlerProtocol {
   func generateArrayOfCandidates(fixOrder: Bool = true) -> [CandidateInState] {
     /// 警告：不要對游標前置風格使用 nodesCrossing，否則會導致游標行為與 macOS 內建注音輸入法不一致。
     /// 微軟新注音輸入法的游標後置風格也是不允許 nodeCrossing 的。
-    let rawCandidates = fetchRawQueriedCandidatesFromAssembler()
+    let rawCandidates = fetchRawQueriedCandidatesFromAssembler(includeUnlearnedHidden: false)
     var arrCandidates = rawCandidates.map(\.pair)
 
-    if arrCandidates.isEmpty { return .init() }
+    if arrCandidates.isEmpty { return hiddenExternalCandidates(forSpansOf: []) }
     // 決定是否根據漸退記憶模組的建議來調整候選字詞的順序。
     let skipPOMHandling: Bool = fixOrder
       || !prefs.fetchSuggestionsFromPerceptionOverrideModel
@@ -779,7 +788,7 @@ extension InputHandlerProtocol {
       guard seenCandidates.insert(signature).inserted else { continue }
       finalCandidates.append(completion)
     }
-    // 外部詞庫隱藏層：不參與組句，只在所有既有候選之後追加，並對清單內既有項目去重。
+    // 隱藏層未學過的候選放在清單末端，同讀音、同詞只列一次。
     let hiddenExternal = hiddenExternalCandidates(forSpansOf: finalCandidates)
     if !hiddenExternal.isEmpty {
       var seenPairs = Set(
@@ -816,22 +825,34 @@ extension InputHandlerProtocol {
     return ranked.stableSort { $0.rank > $1.rank }.map(\.pair)
   }
 
-  /// 既有候選所涵蓋的每一個讀音跨距，各自查外部詞庫的隱藏層，合併後依分數由高至低排序。
-  ///
-  /// 候選窗同時呈現多種詞長（`fetchRawQueriedCandidatesFromAssembler()` 的結果即如此），
-  /// 因此以既有候選的 `keyArray` 為準逐一查詢，不另外推算游標段落。
+  /// 依游標方向查詢所有可選區間。即使語言模型只回傳單字，隱藏層仍可能收錄完整詞。
   func hiddenExternalCandidates(forSpansOf candidates: [CandidateInState]) -> [CandidateInState] {
-    guard !candidates.isEmpty else { return [] }
-    var visitedSpans = Set<String>()
-    var grams: [Homa.Gram] = []
-    for candidate in candidates {
-      let span = candidate.keyArray.joined(separator: "-")
-      guard !visitedSpans.contains(span) else { continue }
-      visitedSpans.insert(span)
-      grams += currentLM.hiddenExternalUnigramsFor(keyArray: candidate.keyArray)
+    guard currentLM.config.isExternalLexiconEnabled, LMAssembly.LMInstantiator.externalLexicon != nil,
+          !prefs.cassetteEnabled else { return [] }
+    // 部分匹配時，現有候選可能包含尚未鍵入的完整讀音。保留這些讀音，再補齊其餘區間。
+    var spans = candidates.map(\.keyArray)
+    let placedFront = homaCandidateCursorType == .placedFront
+    let cursor = assembler.cursor
+    let limit = min(assembler.maxSegLength, placedFront ? cursor : assembler.length - cursor)
+    let readings = assembler.actualKeys
+    var alternatives: [[String]] = [[]]
+    for index in 0 ..< limit {
+      let position = placedFront ? cursor - index - 1 : cursor + index
+      guard readings.indices.contains(position), candidateZhuyinReadings.contains(readings[position]) else { break }
+      // 比照 Homa 的四音節複合讀音上限。超過四音或五聲的組合數時，仍查目前組字的完整讀音。
+      let options = assembler.keys[position].allValues
+      if index < 4, !alternatives.isEmpty, options.count <= 625 / alternatives.count {
+        alternatives = alternatives.flatMap { chain in
+          options.map { placedFront ? [$0] + chain : chain + [$0] }
+        }
+        spans += alternatives
+      } else {
+        alternatives.removeAll()
+        let range = placedFront ? position ..< cursor : cursor ..< (position + 1)
+        spans.append(Array(readings[range]))
+      }
     }
-    return grams
-      .sorted { $0.probability > $1.probability }
+    return currentLM.hiddenExternalUnigramsFor(keyArrays: spans)
       .map { (keyArray: $0.keyArray, value: $0.current) }
   }
 
@@ -957,8 +978,7 @@ extension InputHandlerProtocol {
           : .withTopGramScore
         let cursorForOverride = suggestion.overrideCursor ?? actualNodeCursorPosition
         // 在拆詞前先排除受保護的目標。依字面查找時還要核對實際起點。
-        let protectedKeyCount = assembler.protectedKeyCount
-        guard protectedKeyCount < assembler.length, cursorForOverride >= protectedKeyCount else {
+        guard let editable = assembler.automaticRange(at: cursorForOverride) else {
           return arrResult.stableSort { $0.1.probability > $1.1.probability }
         }
         var effectiveCursorForOverride = cursorForOverride
@@ -972,7 +992,7 @@ extension InputHandlerProtocol {
             let pair = Homa.CandidatePair(keyArray: gramHit.gram.keyArray, value: newestSuggestedCandidate.current)
             if (try? assembler.overrideCandidate(
               pair, at: gramHit.range.lowerBound, type: overrideBehavior, enforceRetokenization: true,
-              minimumLocation: gramHit.range.lowerBound
+              minimumLocation: gramHit.range.lowerBound, maximumLocation: gramHit.range.upperBound
             )) != nil {
               return arrResult.stableSort { $0.1.probability > $1.1.probability }
             }
@@ -987,11 +1007,12 @@ extension InputHandlerProtocol {
             let values = grams.value.map(String.init)
             var pos = gramHit.range.lowerBound
             for (i, key) in grams.keyArray.enumerated() where i < values.count {
-              _ = assembler.overrideCandidate(
+              try? assembler.overrideCandidate(
                 .init(keyArray: [key], value: values[i]),
                 at: pos,
-                overrideType: overrideBehavior,
-                enforceRetokenization: false
+                type: overrideBehavior,
+                enforceRetokenization: false, minimumLocation: editable.lowerBound,
+                maximumLocation: editable.upperBound
               )
               // 記錄與 POM 建議 keyArray 一致的子位置，供後續 override 使用。
               if [key] == newestSuggestedCandidate.keyArray { effectiveCursorForOverride = pos }
@@ -1006,7 +1027,7 @@ extension InputHandlerProtocol {
           at: effectiveCursorForOverride,
           overrideType: overrideBehavior,
           enforceRetokenization: true,
-          minimumLocation: protectedKeyCount
+          minimumLocation: editable.lowerBound, maximumLocation: editable.upperBound
         )
       }
     }
@@ -1097,20 +1118,13 @@ extension InputHandlerProtocol {
   }
 
   private func fetchRawQueriedCandidatesFromAssembler(
-    filterOverride givenFilter: Assembler.CandidateFetchFilter? = nil
+    includeUnlearnedHidden: Bool = true
   )
     -> [Homa.CandidatePairWeighted] {
-    if let givenFilter {
-      return assembler.fetchCandidates(filter: givenFilter)
-    }
-    switch prefs.useRearCursorMode {
-    case false,
-         true where assembler.isCursorAtAssemblerEdge(direction: .front):
-      return assembler.fetchCandidates(filter: .endAt)
-    case true,
-         false where assembler.isCursorAtAssemblerEdge(direction: .rear):
-      return assembler.fetchCandidates(filter: .beginAt)
-    }
+    assembler.fetchCandidates(
+      filter: homaCandidateCursorType == .placedFront ? .endAt : .beginAt,
+      includeUnlearnedHidden: includeUnlearnedHidden
+    )
   }
 }
 

@@ -148,11 +148,14 @@ extension Homa.Assembler {
 
       do {
         try overrideCandidate(
-          theCandidateNow,
+          theCandidateNow.pair,
           at: candidateCursorPos,
           type: .withSpecified,
           isExplicitlyOverridden: true,
-          enforceRetokenization: retryCount % 2 == 1
+          enforceRetokenization: retryCount % 2 == 1,
+          startingAt: candidateRange(
+            for: theCandidateNow.pair, cursorType: cursorType, cursorPosition: candidateCursorPos
+          ).lowerBound
         )
       } catch {
         retryCount += 1

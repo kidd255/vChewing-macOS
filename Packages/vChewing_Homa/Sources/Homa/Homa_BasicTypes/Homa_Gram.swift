@@ -8,6 +8,9 @@ extension Homa {
   /// 進階組字引擎專屬的語法單位類型，支援單元語法與雙元語法結構。
   /// - Remark: 進階組字引擎所運用的雙元語法資料 `previous` 不包含讀音資訊。
   public struct Gram: Codable, CustomStringConvertible, Equatable, Sendable, Hashable {
+    /// 詞條來源與原始頻次獨立於排序分數，供分詞及選定後回寫使用。
+    public enum Origin: String, Codable, Sendable, Hashable { case standard, custom, hidden }
+
     /// 選字排序的微量加分不參與斷詞。保留原本的區間分數及實際手選次數。
     public struct Selection: Codable, Hashable, Sendable {
       public init(count: Int, segmentScore: Double) {
@@ -32,6 +35,8 @@ extension Homa {
       }
       self.probability = rawTuple.probability
       self.selection = nil
+      self.origin = nil
+      self.lexicalCount = nil
       self.backoff = backoff
     }
 
@@ -41,6 +46,8 @@ extension Homa {
       previous: String? = nil,
       probability: Double = 0,
       selection: Selection? = nil,
+      origin: Origin? = nil,
+      lexicalCount: Double? = nil,
       backoff: Double = 0,
       id: FIUUID = .init()
     ) {
@@ -54,6 +61,8 @@ extension Homa {
       self.current = current
       self.probability = probability
       self.selection = selection
+      self.origin = origin
+      self.lexicalCount = lexicalCount
       self.backoff = backoff
     }
 
@@ -64,6 +73,8 @@ extension Homa {
       self.previous = try container.decodeIfPresent(String.self, forKey: .previous)
       self.probability = try container.decode(Double.self, forKey: .probability)
       self.selection = try container.decodeIfPresent(Selection.self, forKey: .selection)
+      self.origin = try container.decodeIfPresent(Origin.self, forKey: .origin)
+      self.lexicalCount = try container.decodeIfPresent(Double.self, forKey: .lexicalCount)
       self.backoff = try container.decode(Double.self, forKey: .backoff)
       self.id = .init()
     }
@@ -77,6 +88,8 @@ extension Homa {
     public let previous: String?
     public let probability: Double
     public let selection: Selection?
+    public let origin: Origin?
+    public let lexicalCount: Double?
     public let backoff: Double // 最大單元圖機率
 
     public var isUnigram: Bool { previous == nil }
@@ -117,6 +130,8 @@ extension Homa {
         lhs.previous == rhs.previous &&
         lhs.probability == rhs.probability &&
         lhs.selection == rhs.selection &&
+        lhs.origin == rhs.origin &&
+        lhs.lexicalCount == rhs.lexicalCount &&
         lhs.backoff == rhs.backoff
     }
 
@@ -134,6 +149,8 @@ extension Homa {
       hasher.combine(previous)
       hasher.combine(probability)
       hasher.combine(selection)
+      hasher.combine(origin)
+      hasher.combine(lexicalCount)
       hasher.combine(backoff)
     }
 
@@ -144,6 +161,8 @@ extension Homa {
       try container.encodeIfPresent(previous, forKey: .previous)
       try container.encode(probability, forKey: .probability)
       try container.encodeIfPresent(selection, forKey: .selection)
+      try container.encodeIfPresent(origin, forKey: .origin)
+      try container.encodeIfPresent(lexicalCount, forKey: .lexicalCount)
       try container.encode(backoff, forKey: .backoff)
     }
 
@@ -155,6 +174,7 @@ extension Homa {
       case previous = "prev"
       case probability = "prob"
       case selection
+      case origin, lexicalCount
       case backoff = "bkof"
     }
   }
