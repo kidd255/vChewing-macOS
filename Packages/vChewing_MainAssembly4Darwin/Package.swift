@@ -22,6 +22,7 @@ let package = Package(
     .package(path: "../vChewing_Homa"),
     .package(path: "../vChewing_IMKUtils"),
     .package(path: "../vChewing_OtherIMEDataReader"),
+    .package(path: "../CSQLite3Lib"), // 單元測試建立合成 ASUS 資料庫所需。
     .package(path: "../vChewing_LangModelAssembly"), // Unit tests material deps.
     .package(path: "../vChewing_NotifierUI"),
     .package(path: "../vChewing_PhraseEditorUI"),
@@ -43,6 +44,7 @@ let package = Package(
         .product(name: "Hotenka", package: "vChewing_Hotenka"),
         .product(name: "IMKUtils", package: "vChewing_IMKUtils"),
         .product(name: "OtherIMEDataReader", package: "vChewing_OtherIMEDataReader"),
+        .product(name: "AsusSmartInputDBKit", package: "vChewing_OtherIMEDataReader"),
         .product(name: "NotifierUI", package: "vChewing_NotifierUI"),
         .product(name: "PhraseEditorUI", package: "vChewing_PhraseEditorUI"),
         .product(name: "PopupCompositionBuffer", package: "vChewing_PopupCompositionBuffer"),
@@ -72,6 +74,7 @@ let package = Package(
         .product(name: "Homa", package: "vChewing_Homa"),
         .product(name: "HomaSharedTestComponents", package: "vChewing_Homa"),
         .product(name: "LMAssemblyMaterials4Tests", package: "vChewing_LangModelAssembly"),
+        .product(name: "CSQLite3Lib", package: "CSQLite3Lib"),
       ],
       swiftSettings: [
         .defaultIsolation(MainActor.self), // set Default Actor Isolation

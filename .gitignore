@@ -232,3 +232,15 @@ __pycache__/
 DataCompiler/dataCompiler.exe
 .vscode/launch.json
 [Tt]mp
+
+# Reference databases for the mixed-input spec (proprietary / user data). Never commit.
+spec/*.db
+spec/*.db-wal
+spec/*.db-shm
+
+# External lexicon (子專案 E)：已隨 App 打包的一次性建置產物，內容轉自第三方廠商詞庫
+# （見 Packages/vChewing_LangModelAssembly/Sources/LangModelAssembly/Resources/NOTICE.md
+# 與 docs/superpowers/specs/2026-09-20-external-lexicon-design.md 決策 E-5）。此規則不影響
+# 已經 commit 的那一份，只讓日後任何重新產生的檔案需要 `git add -f` 才會被追蹤，
+# 避免未經留意就把新版本一次性 commit 進版控。
+Packages/vChewing_LangModelAssembly/Sources/LangModelAssembly/Resources/*.sqlite

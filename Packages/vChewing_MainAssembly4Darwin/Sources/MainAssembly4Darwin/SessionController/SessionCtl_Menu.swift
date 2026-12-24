@@ -383,6 +383,8 @@ extension SessionCtl {
   public func clearPOM(_: Any? = nil) {
     LMMgr.clearPerceptionOverrideModelData(IMEApp.currentInputMode)
     LMMgr.clearPerceptionOverrideModelData(IMEApp.currentInputMode.reversed)
+    // 使用者學習資料庫（英文詞計數、解讀偏好、中文長期選字學習）與選字記憶一併清除。
+    LMMgr.clearUserLearningData()
   }
 
   @objc

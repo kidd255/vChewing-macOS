@@ -11,7 +11,7 @@ import Testing
 /// 這是「注音／英文混合輸入」功能的語言模型基礎：
 /// 英文節點以單一 key（小寫字母串）存於 Homa 組字區，
 /// 由本模組提供 value 與詞頻權重。
-@Suite(.serialized)
+@Suite(.serialized, .exclusiveLMGlobalState)
 struct LMEnglishWordsTests {
   // MARK: Internal
 

@@ -69,6 +69,9 @@ public final class PrefMgr: PrefMgrProtocol, Sendable {
   @AppProperty(userDef: .kUseExternalFactoryDict)
   public var useExternalFactoryDict: Bool
 
+  @AppProperty(userDef: .kExternalLexiconEnabled)
+  public var externalLexiconEnabled: Bool
+
   @AppProperty(userDef: .kReplaceSymbolMenuNodeWithUserSuppliedData)
   public var replaceSymbolMenuNodeWithUserSuppliedData: Bool
 
@@ -335,6 +338,15 @@ public final class PrefMgr: PrefMgrProtocol, Sendable {
   public var englishLexiconDetectionEnabled: Bool {
     didSet { didAskForSyncingLMPrefs?() }
   }
+
+  @AppProperty(userDef: .kShowAlternativesOnCursorMove)
+  public var showAlternativesOnCursorMove: Bool
+
+  @AppProperty(userDef: .kAutoCompletionEnabled)
+  public var autoCompletionEnabled: Bool
+
+  @AppProperty(userDef: .kSpellingHintEnabled)
+  public var spellingHintEnabled: Bool
 
   @AppProperty(userDef: .kUserPhrasesDatabaseBypassed)
   public var userPhrasesDatabaseBypassed: Bool {

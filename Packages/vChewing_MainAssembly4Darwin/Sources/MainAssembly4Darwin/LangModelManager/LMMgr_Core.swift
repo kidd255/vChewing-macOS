@@ -17,13 +17,11 @@ extension Shared.InputMode {
     init() {
       self.chs = LMAssembly.LMInstantiator(
         isCHS: true,
-        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHS),
-        interpretationPreferenceURL: LMMgr.interpretationPreferenceDataURL()
+        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHS)
       )
       self.cht = LMAssembly.LMInstantiator(
         isCHS: false,
-        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHT),
-        interpretationPreferenceURL: LMMgr.interpretationPreferenceDataURL()
+        pomDataURL: LMMgr.perceptionOverrideModelDataURL(.imeModeCHT)
       )
     }
 
@@ -134,12 +132,18 @@ public final class LMMgr {
   // MARK: - Functions reacting directly with language models.
 
   public static func initUserLangModels() {
+    // 使用者學習資料庫（英文詞計數、解讀偏好、中文長期選字學習）：同路徑已開啟時為 no-op。
+    LMAssembly.LMInstantiator.openLearningDatabase(
+      at: userLearningDatabaseURL(),
+      migratingLegacyPreferencesFrom: interpretationPreferenceDataURL()
+    )
     // 先無條件清除所有 mode 的舊使用者資料，再載入新目錄的資料，
     // 防止舊目錄內容在切換目錄後殘留。
     Shared.InputMode.validCases.forEach { mode in
       mode.langModel.purgeUserData()
       Self.chkUserLMFilesExist(mode)
     }
+    Self.reloadExternalLexicon()
     // LMMgr 的 loadUserPhrases 等函式在自動讀取 dataFolderPath 時，
     // 如果發現自訂目錄不可用，則會自動抹去自訂目錄設定、改採預設目錄。
     // 所以這裡不需要特別處理。
@@ -327,6 +331,22 @@ public final class LMMgr {
 
   // MARK: POM
 
+  /// 將各輸入模式的選字記憶輸出成 JSON，鍵為輸入模式識別字串。
+  /// 供 `--dump-pom` 檢視選字記憶（POM）之用；沙盒使得容器內的 `.dat` 無法從終端機直接讀取。
+  @discardableResult
+  public static func dumpPOMDataToJSON(print: Bool = false) -> String? {
+    var summarized = [String: [LMAssembly.LXPerceptor.KeyPerceptionPair]]()
+    Shared.InputMode.validCases.forEach { mode in
+      summarized[mode.rawValue] = mode.langModel.retrievePOMData()
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    guard let data = try? encoder.encode(summarized),
+          let outputStr = String(data: data, encoding: .utf8) else { return nil }
+    if print { Swift.print(outputStr) }
+    return outputStr
+  }
+
   public static func savePerceptionOverrideModelData(_ saveAllModes: Bool = true) {
     pomSavingCoordinator.savePerceptionOverrideModelData(saveAllModes: saveAllModes)
   }
@@ -367,6 +387,11 @@ public final class LMMgr {
 
   public static func clearPerceptionOverrideModelData(_ mode: Shared.InputMode = .imeModeNULL) {
     mode.langModel.clearPOMData()
+  }
+
+  /// 清除使用者學習資料庫（英文詞使用計數、解讀偏好、中文長期選字學習）。
+  public static func clearUserLearningData() {
+    LMAssembly.LMInstantiator.clearLearningData()
   }
 
   /// 清理語言模型記憶體，防止記憶體洩漏

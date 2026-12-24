@@ -112,6 +112,9 @@ extension LMAssembly.LMInstantiator {
     }
   }
 
+  /// 以字串形式的 TextMap fixture 取代目前的原廠辭典（單元測試用）。
+  /// 呼叫此函式的測試 suite 必須掛上 `.exclusiveLMGlobalState`
+  /// （見 Tests/LangModelAssemblyTests/_LMGlobalStateExclusiveTrait.swift）。
   @discardableResult
   public static func connectToTestFactoryDictionary(
     textMapData: String

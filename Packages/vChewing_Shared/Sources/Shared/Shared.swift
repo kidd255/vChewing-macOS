@@ -60,6 +60,10 @@ nonisolated public enum StateType: String {
   /// **標記狀態 .ofMarking**: 使用者在組字區內標記某段範圍，
   /// 可以決定是添入新詞、還是將這個範圍的詞音組合放入語彙濾除清單。
   case ofMarking = "Marking"
+  /// **替代文字狀態 .ofAlternatives**: 注音／英數混合輸入模式下，使用者以 ↑ 開啟
+  /// 「游標後方段落的其他解讀」清單（注音文、字母前綴＋較短音節的字、字母＋調號、原始鍵、
+  /// 跨段合併）並選取套用。以田所候選窗橫向呈現。
+  case ofAlternatives = "Alternatives"
   /// **選字狀態 .ofCandidates**: 叫出選字窗、允許使用者選字。
   case ofCandidates = "Candidates"
   /// **分類分層符號表狀態 .ofSymbolTable**: 分類分層符號表選單專用的狀態，有自身的特殊處理。

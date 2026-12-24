@@ -71,6 +71,7 @@ Reference `algorithm.md` for the deep algorithm write-up (zh-Hant).
 - Typewriter and MainAssembly packages host end-to-end style tests; consider snapshotting `PrefMgr` state before/after.
 - When touching Tekkon or Homa, craft stress tests covering multi-syllable input, perception overrides, cursor edge cases.
 - Use `swift test --filter` to run targeted suites when debugging CI regressions.
+- `vChewing_LangModelAssembly`: `LMInstantiator` keeps process-wide static state (factory trie, English word table, cassette, learning DB). Any test suite that loads, unloads or replaces it must be declared `@Suite(.serialized, .exclusiveLMGlobalState)` (trait defined in `Tests/LangModelAssemblyTests/_LMGlobalStateExclusiveTrait.swift`). `.serialized` alone only orders tests inside one suite; Swift Testing still interleaves tests across suites, so plain `swift test` would flake without the trait.
 
 ## 7. Contribution Workflow
 

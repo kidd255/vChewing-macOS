@@ -155,6 +155,11 @@ public final class InputSession: @MainActor SessionProtocol, Sendable {
         inputHandler?.ensureKeyboardParser()
         /// 將輸入法偏好設定同步至語言模組內。
         synchronizer4LMPrefs?()
+        /// 外部詞庫（子專案 E）是程序層級共用的單一 static，同時服務 CHS 與 CHT。
+        /// 模式切換後必須依新模式重新載入（或卸載），否則在下一次偏好同步（例如使用者
+        /// 手動切換設定分頁）之前，`LMInstantiator.isExternalLexiconUsable` 的模式比對
+        /// 會讓外部詞庫在新模式下持續回報「不可用」，即使該模式其實有對應的詞庫檔案。
+        LMMgr.reloadExternalLexicon()
       }
     }
   }

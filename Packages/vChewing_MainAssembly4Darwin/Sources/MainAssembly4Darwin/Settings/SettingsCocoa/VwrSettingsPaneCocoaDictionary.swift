@@ -26,6 +26,10 @@ extension SettingsPanesCocoa {
 
     let pctUserDictionaryFolder: NSPathControl = .init()
     let dragRetrieverKimo: NSFileDragRetrieverButton = .init()
+    /// 外部詞庫摘要標籤：保留參照以便 `lmmgrReloadExternalLexicon(_:)` 在切換開關後即時更新內容，
+    /// 而不必等到重新開啟該分頁、`body` 重建時才刷新。
+    let lblExternalLexiconSummary: NSLabelView = LMMgr.externalLexiconSummary()
+      .makeNSLabel(descriptive: true, fixWidth: SettingsPanesCocoa.innerContentWidth)
 
     var windowWidth: CGFloat { SettingsPanesCocoa.windowWidth }
     var contentWidth: CGFloat { SettingsPanesCocoa.contentWidth }
@@ -66,6 +70,16 @@ extension SettingsPanesCocoa {
                   renderable.currentControl?.target = self
                   renderable.currentControl?.action = #selector(self.lmmgrConnectCoreDB(_:))
                 }
+              UserDef.kExternalLexiconEnabled
+                .renderCocoa(
+                  fixWidth: innerContentWidth,
+                  prefUITab: .tabDictionary
+                ) { renderable in
+                  renderable.currentControl?.target = self
+                  renderable.currentControl?.action
+                    = #selector(self.lmmgrReloadExternalLexicon(_:))
+                }
+              lblExternalLexiconSummary
             }?.boxed()
             NSStackView.buildSection(width: innerContentWidth) {
               UserDef.kFetchSuggestionsFromPerceptionOverrideModel.renderCocoa(
@@ -165,6 +179,21 @@ extension SettingsPanesCocoa {
                   .makeNSLabel(descriptive: true, fixWidth: contentWidth)
               }
             }?.boxed()
+            NSStackView.buildSection(width: innerContentWidth) {
+              NSStackView.build(.vertical) {
+                NSStackView.build(.horizontal) {
+                  "i18n:settings.importFromAsusSmartInput.label".makeNSLabel(fixWidth: innerContentWidth)
+                  NSView()
+                  NSButton(
+                    verbatim: "…",
+                    target: self,
+                    action: #selector(importAsusSmartInputDataAction(_:))
+                  )
+                }
+                "i18n:settings.importFromAsusSmartInput.description"
+                  .makeNSLabel(descriptive: true, fixWidth: contentWidth)
+              }
+            }?.boxed()
             NSView()
           }
         }?.makeSimpleConstraint(.width, relation: .equal, value: tabContainerWidth)
@@ -231,6 +260,14 @@ extension SettingsPanesCocoa {
     }
 
     @IBAction
+    func lmmgrReloadExternalLexicon(_: NSControl) {
+      LMMgr.reloadExternalLexicon()
+      lblExternalLexiconSummary.attributedStringValue = NSAttributedString(
+        string: LMMgr.externalLexiconSummary()
+      )
+    }
+
+    @IBAction
     func lmmgrSyncLMPrefs(_: NSControl) {
       LMMgr.syncLMPrefs()
     }
@@ -279,6 +316,34 @@ extension SettingsPanesCocoa {
       }
     }
 
+    @IBAction
+    func importAsusSmartInputDataAction(_: NSButton) {
+      guard #available(macOS 10.13, *) else {
+        SettingsPanesCocoa.warnAboutComDlg32Inavailability()
+        return
+      }
+      let dlgOpenFile = NSOpenPanel()
+      dlgOpenFile.title = "i18n:settings.importFromAsusSmartInput.label".i18n + ":"
+      dlgOpenFile.showsResizeIndicator = true
+      dlgOpenFile.showsHiddenFiles = true
+      dlgOpenFile.canChooseFiles = true
+      dlgOpenFile.allowsMultipleSelection = true
+      dlgOpenFile.canChooseDirectories = false
+      let allowedExtensions: [String] = ["db"]
+      if #unavailable(macOS 11) {
+        dlgOpenFile.allowedFileTypes = allowedExtensions
+      } else {
+        dlgOpenFile.allowedContentTypes = allowedExtensions.compactMap {
+          .init(filenameExtension: $0)
+        }
+      }
+      let window = CtlSettingsCocoa.shared?.window
+      dlgOpenFile.beginSheetModal(at: window) { [weak self] result in
+        guard result == NSApplication.ModalResponse.OK, !dlgOpenFile.urls.isEmpty else { return }
+        self?.task4ImportingAsusSmartInputData(dlgOpenFile.urls)
+      }
+    }
+
     // MARK: Private
 
     private func task4ImportingKeyKeyUserDict(_ url: URL? = nil) {
@@ -295,6 +360,19 @@ extension SettingsPanesCocoa {
             countResult.importedCount.description
           ),
           text: postOpsNotice
+        )
+      } catch {
+        let error = NSAlert(error: error)
+        error.beginSheetModal(at: CtlSettingsCocoa.shared?.window)
+      }
+    }
+
+    private func task4ImportingAsusSmartInputData(_ urls: [URL]) {
+      do {
+        let report = try LMMgr.importAsusSmartInputData(urls: urls)
+        CtlSettingsCocoa.shared?.window.callAlert(
+          title: "i18n:settings.importFromAsusSmartInput.report.header".i18n,
+          text: report.summaryText
         )
       } catch {
         let error = NSAlert(error: error)

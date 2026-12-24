@@ -97,7 +97,9 @@ extension SessionProtocol {
 
   /// 當前選字窗是否為縱向。（縱排輸入時，只會啟用縱排選字窗。）
   public var isVerticalCandidateWindow: Bool {
-    isVerticalTyping
+    // 替代文字列一律橫向（直排輸入時仍為縱向）。
+    if state.type == .ofAlternatives { return isVerticalTyping }
+    return isVerticalTyping
       || !prefs.useHorizontalCandidateList
       || isServiceMenuState
   }
@@ -108,6 +110,7 @@ extension SessionProtocol {
       || (prefs.enforceSingleLineCandidateWindowLayout4SCPC && prefs.useSCPCTypingMode)
       || state.type == .ofInputting && state.isCandidateContainer
       || isServiceMenuState
+      || state.type == .ofAlternatives
   }
 
   public var localeForFontFallbacks: String {
@@ -134,6 +137,7 @@ extension SessionProtocol {
   }
 
   public var shouldAutoExpandCandidates: Bool {
+    guard state.type != .ofAlternatives else { return false }
     guard !prefs.alwaysExpandCandidateWindow else { return true }
     switch state.type {
     case .ofAssociates: return true
@@ -157,7 +161,9 @@ extension SessionProtocol {
     return conditions.reduce(true) { $0 && $1 }
   }
 
-  public var showReverseLookupResult: Bool { prefs.showReverseLookupInCandidateUI }
+  public var showReverseLookupResult: Bool {
+    state.type != .ofAlternatives && prefs.showReverseLookupInCandidateUI
+  }
 
   public func getCandidate(at index: Int) -> CandidateInState? {
     guard state.candidates.indices.contains(index) else { return nil }
@@ -176,6 +182,9 @@ extension SessionProtocol {
   }
 
   public func candidateToolTip(shortened: Bool) -> String {
+    if state.type == .ofAlternatives {
+      return shortened ? "↕" : "i18n:Alternatives.windowTitle".i18n
+    }
     if state.type == .ofAssociates {
       return shortened ? "⇧" : "i18n:StateOfInputting.Tooltip.HoldShiftChooseAssociates".i18n
     } else if state.type == .ofInputting, state.isCandidateContainer {
@@ -285,6 +294,8 @@ extension SessionProtocol {
       } else {
         switchState(.ofCommitting(textToCommit: node.name))
       }
+    case .ofAlternatives where (0 ..< state.candidates.count).contains(index):
+      if inputHandler.applyAlternative(at: index) { switchState(inputHandler.generateStateOfInputting()) }
     case .ofCandidates where (0 ..< state.candidates.count).contains(index):
       let selectedValue = state.candidates[index]
       inputHandler.consolidateNode(
@@ -389,6 +400,22 @@ extension SessionProtocol {
       targets: [valueReversed],
       mode: IMEApp.currentInputMode.reversed
     )
+    // 中文長期選字學習：加重視同一次手動選字（系統驗證對話框內不記錄任何學習資料，故略過）；
+    // 減重與排除則清掉該 (讀音, 字詞) 在所有範圍的紀錄。簡繁模式共用同一個學習資料庫，
+    // 所以比照上方使用者詞語與 POM 對 `valueReversed` 的處理，另一種文字寫法也一併忘記。
+    switch action {
+    case .toBoost:
+      if !inputHandler.isLearningSuppressedForCurrentClient {
+        inputHandler.currentLM.memorizeChinesePhraseSelection(
+          keyArray: userPhrase.keyArray, value: valueCurrent
+        )
+      }
+    case .toNerf, .toFilter:
+      inputHandler.currentLM.forgetChinesePhrase(keyArray: userPhrase.keyArray, value: valueCurrent)
+      if valueReversed != valueCurrent {
+        inputHandler.currentLM.forgetChinesePhrase(keyArray: userPhrase.keyArray, value: valueReversed)
+      }
+    }
     // 更新組字器內的單元圖資料。
     let updateResult = inputHandler.updateUnigramData()
     // 清詞完畢

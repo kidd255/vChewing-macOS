@@ -29,6 +29,9 @@ public struct VwrSettingsPaneBehavior: View {
       Section {
         UserDef.kMixedAlphanumericalEnabled.renderUI()
         UserDef.kEnglishLexiconDetectionEnabled.renderUI()
+        UserDef.kShowAlternativesOnCursorMove.renderUI()
+        UserDef.kAutoCompletionEnabled.renderUI()
+        UserDef.kSpellingHintEnabled.renderUI()
       }
 
       Section {

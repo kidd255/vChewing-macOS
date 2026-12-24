@@ -36,7 +36,9 @@ func buildCSQLiteSettings() -> [CSetting] {
     .define("SQLITE_OMIT_DEPRECATED"), // Remove deprecated APIs
     .define("SQLITE_OMIT_LOAD_EXTENSION"), // No dynamic loading
     .define("SQLITE_OMIT_SHARED_CACHE"), // No shared cache (read-only DB)
-    .define("SQLITE_OMIT_UTF16"), // Only UTF-8 support
+    // UTF-16 support must stay compiled in: ASUS Smart Input's decrypted exports are
+    // UTF-16LE databases, and without it SQLite truncates every sqlite_master name at
+    // the first NUL byte and reports "malformed database schema (<first letter>)".
     .define("SQLITE_OMIT_PROGRESS_CALLBACK"), // No progress callbacks
     .define("SQLITE_MAX_EXPR_DEPTH", to: "0"), // No expression depth limit
     .define("SQLITE_USE_ALLOCA"), // Use alloca for small allocations

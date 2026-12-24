@@ -66,6 +66,7 @@ public final class MockInputHandler: @MainActor InputHandlerProtocol {
   public var strCodePointBuffer = ""
   public var calligrapher = ""
   public var mixedAlphanumericalBuffer = ""
+  public var manuallySelectedPhraseKeys: Set<String> = []
   public var composer: Tekkon.Composer = .init()
   public var assembler: Homa.Assembler
   public var isJISKeyboard: (() -> Bool)? = { false }
@@ -98,6 +99,8 @@ public final class MockSession: @MainActor SessionCoreProtocol {
   public var inputHandler: MockInputHandler?
   public var isASCIIMode: Bool = false
   public var clientMitigationLevel: Int = 0
+  /// 模擬前景程式的 bundle identifier（逐程式學習範圍）。
+  public var clientBundleIdentifier: String = ""
   public var isVerticalTyping: Bool = false
   public var showCodePointForCurrentCandidate: Bool = false
   public var shouldAutoExpandCandidates: Bool = false
@@ -191,6 +194,8 @@ public final class MockSession: @MainActor SessionCoreProtocol {
       } else {
         switchState(.ofCommitting(textToCommit: node.name))
       }
+    case .ofAlternatives where (0 ..< state.candidates.count).contains(index):
+      if inputHandler.applyAlternative(at: index) { switchState(inputHandler.generateStateOfInputting()) }
     case .ofCandidates where (0 ..< state.candidates.count).contains(index):
       let selectedValue = state.candidates[index]
       inputHandler.consolidateNode(

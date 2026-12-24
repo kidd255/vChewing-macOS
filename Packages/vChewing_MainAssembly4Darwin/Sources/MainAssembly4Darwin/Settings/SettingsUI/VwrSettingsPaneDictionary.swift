@@ -128,6 +128,13 @@ public struct VwrSettingsPaneDictionary: View {
         UserDef.kUseExternalFactoryDict.renderUI {
           LMMgr.connectCoreDB()
         }
+        UserDef.kExternalLexiconEnabled.renderUI {
+          LMMgr.reloadExternalLexicon()
+          externalLexiconSummaryText = LMMgr.externalLexiconSummary()
+        }
+        Text(externalLexiconSummaryText)
+          .font(.caption)
+          .foregroundStyle(.secondary)
         UserDef.kFilterNonCNSReadingsForCHTInput.renderUI {
           LMMgr.connectCoreDB()
         }
@@ -189,6 +196,33 @@ public struct VwrSettingsPaneDictionary: View {
             .settingsDescription()
         }
       }
+
+      Section {
+        VStack(alignment: .leading) {
+          LabeledContent("i18n:settings.importFromAsusSmartInput.label") {
+            Button("…") {
+              isShowingAsusFileImporter = true
+            }
+            .fileImporter(
+              isPresented: $isShowingAsusFileImporter,
+              allowedContentTypes: ["db"].compactMap {
+                .init(filenameExtension: $0)
+              },
+              allowsMultipleSelection: true
+            ) { result in
+              switch result {
+              case let .success(urls):
+                task4ImportingAsusSmartInputData(urls)
+              case .failure:
+                break
+              }
+            }
+          }
+          .frame(maxWidth: .infinity)
+          Text(LocalizedStringKey("i18n:settings.importFromAsusSmartInput.description"))
+            .settingsDescription()
+        }
+      }
     }.formStyled()
       .frame(
         minWidth: CtlSettingsUI.formWidth,
@@ -243,6 +277,10 @@ public struct VwrSettingsPaneDictionary: View {
   private var importAlertTitle: String = ""
   @State
   private var importAlertMessage: String?
+  /// 外部詞庫摘要文字：初始化時讀取一次，並在 `kExternalLexiconEnabled` 的開關切換後
+  /// 於同一個 `renderUI` 回呼內重新指派，讓摘要標籤與開關狀態同步更新。
+  @State
+  private var externalLexiconSummaryText: String = LMMgr.externalLexiconSummary()
 
   // MARK: - Merge prompt state
 
@@ -260,6 +298,9 @@ public struct VwrSettingsPaneDictionary: View {
 
   @State
   private var keykeyImportButtonDisabled = false
+
+  @State
+  private var isShowingAsusFileImporter = false
 
   private var fdrUserDataDefault: String { LMMgr.dataFolderPath(isDefaultFolder: true) }
 
@@ -288,6 +329,20 @@ public struct VwrSettingsPaneDictionary: View {
       importAlertMessage = allImported
         ? nil
         : "i18n:settings.importFromKimoTxt.postOpsNotice".i18n
+      isShowingImportAlert = true
+    } catch {
+      importAlertTitle = error.localizedDescription
+      importAlertMessage = nil
+      isShowingImportAlert = true
+    }
+  }
+
+  private func task4ImportingAsusSmartInputData(_ urls: [URL]) {
+    guard !urls.isEmpty else { return }
+    do {
+      let report = try LMMgr.importAsusSmartInputData(urls: urls)
+      importAlertTitle = "i18n:settings.importFromAsusSmartInput.report.header".i18n
+      importAlertMessage = report.summaryText
       isShowingImportAlert = true
     } catch {
       importAlertTitle = error.localizedDescription

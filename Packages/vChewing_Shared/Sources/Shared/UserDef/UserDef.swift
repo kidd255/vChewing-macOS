@@ -28,6 +28,7 @@ nonisolated public enum UserDef: String, CaseIterable, Identifiable, Sendable {
   case kUserDataFolderSpecified = "UserDataFolderSpecified"
   case kCheckUpdateAutomatically = "CheckUpdateAutomatically"
   case kUseExternalFactoryDict = "UseExternalFactoryDict"
+  case kExternalLexiconEnabled = "ExternalLexiconEnabled"
   case kKeyboardParser = "KeyboardParser"
   case kBasicKeyboardLayout = "BasicKeyboardLayout"
   case kAlphanumericalKeyboardLayout = "AlphanumericalKeyboardLayout"
@@ -52,6 +53,9 @@ nonisolated public enum UserDef: String, CaseIterable, Identifiable, Sendable {
   case kCassetteEnabled = "CassetteEnabled"
   case kMixedAlphanumericalEnabled = "MixedAlphanumericalEnabled"
   case kEnglishLexiconDetectionEnabled = "EnglishLexiconDetectionEnabled"
+  case kShowAlternativesOnCursorMove = "ShowAlternativesOnCursorMove"
+  case kAutoCompletionEnabled = "AutoCompletionEnabled"
+  case kSpellingHintEnabled = "SpellingHintEnabled"
   case kCNS11643Enabled = "CNS11643Enabled"
   case kSymbolInputEnabled = "SymbolInputEnabled"
   case kChineseConversionEnabled = "ChineseConversionEnabled"
@@ -441,6 +445,7 @@ nonisolated extension UserDef {
     case .kUserDataFolderSpecified: return .string("")
     case .kCheckUpdateAutomatically: return .bool(false)
     case .kUseExternalFactoryDict: return .bool(false)
+    case .kExternalLexiconEnabled: return .bool(true)
     case .kKeyboardParser: return .integer(0)
     case .kBasicKeyboardLayout: return .string(Self.kDefaultBasicKeyboardLayout)
     case .kAlphanumericalKeyboardLayout: return .string(Self.kDefaultAlphanumericalKeyboardLayout)
@@ -465,6 +470,9 @@ nonisolated extension UserDef {
     case .kCassetteEnabled: return .bool(false)
     case .kMixedAlphanumericalEnabled: return .bool(false)
     case .kEnglishLexiconDetectionEnabled: return .bool(true)
+    case .kShowAlternativesOnCursorMove: return .bool(true)
+    case .kAutoCompletionEnabled: return .bool(false)
+    case .kSpellingHintEnabled: return .bool(true)
     case .kCNS11643Enabled: return .bool(false)
     case .kSymbolInputEnabled: return .bool(true)
     case .kChineseConversionEnabled: return .bool(false)
@@ -592,6 +600,10 @@ nonisolated extension UserDef {
     case .kUseExternalFactoryDict: return .init(
         userDef: self, shortTitle: "i18n:UserDef.kUseExternalFactoryDict.shortTitle",
         description: "i18n:UserDef.kUseExternalFactoryDict.description"
+      )
+    case .kExternalLexiconEnabled: return .init(
+        userDef: self, shortTitle: "i18n:UserDef.kExternalLexiconEnabled.shortTitle",
+        description: "i18n:UserDef.kExternalLexiconEnabled.description"
       )
     case .kKeyboardParser: return .init(
         userDef: self, shortTitle: "i18n:UserDef.kKeyboardParser.shortTitle",
@@ -737,6 +749,21 @@ nonisolated extension UserDef {
         userDef: self,
         shortTitle: "i18n:UserDef.kEnglishLexiconDetectionEnabled.shortTitle",
         description: "i18n:UserDef.kEnglishLexiconDetectionEnabled.description"
+      )
+    case .kShowAlternativesOnCursorMove: return .init(
+        userDef: self,
+        shortTitle: "i18n:UserDef.kShowAlternativesOnCursorMove.shortTitle",
+        description: "i18n:UserDef.kShowAlternativesOnCursorMove.description"
+      )
+    case .kAutoCompletionEnabled: return .init(
+        userDef: self,
+        shortTitle: "i18n:UserDef.kAutoCompletionEnabled.shortTitle",
+        description: "i18n:UserDef.kAutoCompletionEnabled.description"
+      )
+    case .kSpellingHintEnabled: return .init(
+        userDef: self,
+        shortTitle: "i18n:UserDef.kSpellingHintEnabled.shortTitle",
+        description: "i18n:UserDef.kSpellingHintEnabled.description"
       )
     case .kCNS11643Enabled: return .init(
         userDef: self,

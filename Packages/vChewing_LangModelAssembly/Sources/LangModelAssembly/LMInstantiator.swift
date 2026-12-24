@@ -37,13 +37,10 @@ extension LMAssembly {
     // 這句需要留著，不然無法被 package 外界存取。
     public init(
       isCHS: Bool = false,
-      pomDataURL: URL? = nil,
-      interpretationPreferenceURL: URL? = nil
+      pomDataURL: URL? = nil
     ) {
       self.isCHS = isCHS
       self.mtxLXPerceptor = .init(.init(dataURL: pomDataURL))
-      self.interpretationPreferences = LMAssembly
-        .InterpretationPreferenceStore(dataURL: interpretationPreferenceURL)
     }
 
     // MARK: Public
@@ -67,6 +64,18 @@ extension LMAssembly {
 
       /// 是否啟用英文詞頻資料（注音／英文混合輸入模式所需）。
       public var isEnglishWordsEnabled = false
+
+      /// 是否使用外部詞庫（由 `PrefMgr` 注入）。
+      public var isExternalLexiconEnabled: Bool = true
+
+      /// 前景程式的 bundle identifier（逐程式學習範圍）；空字串代表只用全域範圍。
+      /// 由 Typewriter 層在每次事件分診時同步，`syncPrefs()` 不會動它。
+      public var currentAppScope: String = ""
+
+      /// 是否啟用中文長期選字學習（記錄與分數提升）。由 `syncPrefs()` 依「在敲字時自動套用
+      /// 來自漸退記憶模組的建議」注入；磁帶與逐字選字模式另有守門（見
+      /// `LMInstantiator_ChinesePhraseLearningExtension.swift`）。
+      public var isChinesePhraseLearningEnabled = false
 
       public var partialMatchEnabled = false
       public var filterNonCNSReadings = false
@@ -211,6 +220,9 @@ extension LMAssembly {
 
     public static func resetSharedResources(restoreAsyncLoadingStrategy: Bool = true) {
       disconnectFactoryDictionary()
+      closeLearningDatabase()
+      clearAlternativeLiterals()
+      unloadExternalLexicon()
       lmCassette = LMCassette()
       lmPlainBopomofo = LMPlainBopomofo()
       guard restoreAsyncLoadingStrategy else { return }
@@ -225,6 +237,8 @@ extension LMAssembly {
 
     public func syncPrefs() {
       config.isPhraseReplacementEnabled = prefs.phraseReplacementEnabled
+      config.isExternalLexiconEnabled = prefs.externalLexiconEnabled
+      config.isChinesePhraseLearningEnabled = prefs.fetchSuggestionsFromPerceptionOverrideModel
       config.isCNSEnabled = prefs.cns11643Enabled
       config.isSymbolEnabled = prefs.symbolInputEnabled
       config.isSCPCEnabled = prefs.useSCPCTypingMode
@@ -663,6 +677,8 @@ extension LMAssembly {
       hasher.combine(config)
       hasher.combine(Self.mtxFactoryGeneration.value)
       hasher.combine(Self.mtxRuntimeEnglishGeneration.value)
+      hasher.combine(Self.mtxExternalLexiconGeneration.value)
+      hasher.combine(Self.mtxChinesePhraseLearningGeneration.value)
       let fingerprint = hasher.finalize()
       if fingerprint != unigramCacheFingerprint {
         unigramLRUCache.removeAll(keepingCapacity: true)
@@ -745,6 +761,8 @@ extension LMAssembly {
 
       // 英文詞頻資料（注音／英文混合輸入模式）。
       rawAllUnigrams += supplyEnglishWordUnigrams(keyArray: flatKeyArray)
+      // 替代文字列的字面解讀（分數極低，只在被釘選時呈現）。
+      rawAllUnigrams += supplyAlternativeLiteralUnigrams(keyArray: flatKeyArray)
 
       if !config.bypassUserPhrasesData, config.isSymbolEnabled {
         rawAllUnigrams += lmUserSymbols.unigramsFor(key: keyChain, keyArray: flatKeyArray)
@@ -756,6 +774,12 @@ extension LMAssembly {
           )
         }
       }
+
+      // 外部詞庫主層先在此計算一次、暫不併入 `rawAllUnigrams`：
+      // 下面的單字加成上限（topScore）需要把它算進去（見該處說明），
+      // 但實際併入時機仍得留到所有其它來源都追加完畢之後才做（見本函式後段），
+      // 以維持「外部詞庫排在所有既有來源之後」這條去重規則所需的順序。
+      let externalMainGrams = mainExternalUnigramsFor(keyChain: keyChain, keyArray: flatKeyArray)
 
       if !config.bypassUserPhrasesData {
         let allowBoostingSingleKanji = config.allowRescoringSingleKanjiCandidates
@@ -782,14 +806,35 @@ extension LMAssembly {
             ).reversed()
           )
         }
-        if flatKeyArray.count == 1, let topScore = rawAllUnigrams.lazy.map(\.probability).max() {
-          userPhraseUnigrams = userPhraseUnigrams.map { currentUnigram in
-            guard currentUnigram.keyArray.count == 1 else { return currentUnigram }
-            return Homa.Gram(
-              keyArray: currentUnigram.keyArray,
-              value: currentUnigram.current,
-              score: Swift.min(topScore + 0.000114514, currentUnigram.probability)
-            )
+        // topScore 必須同時考慮外部詞庫主層：該詞庫的單字條目一樣可能刷新最高分，
+        // 若不計入，使用者自訂單字的加成上限會被外部詞庫的同讀音單字候選繞過，
+        // 讓外部詞庫的字反而排到使用者自訂字之前，違背這段加成原本要保障的順序。
+        //
+        // 但外部詞庫裡跟「即將被拿來跟 topScore 比較的那筆使用者片語」同值的條目必須
+        // 先排除，不能算進 topScore：那種條目稍後會在 `consolidate(filter:)` 被自己的
+        // 使用者片語值擋掉（value 相同、使用者片語排在前面），本來就不會存活，若仍讓它的
+        // 分數混進 topScore，會讓使用者片語拿自己「即將被淘汰的外部詞庫分身」的分數
+        // 來限制自己，把原本刻意設定的分數（例如刻意蓋過外部詞庫那筆）錯誤地壓低。
+        // `testMerge_DeduplicatesAgainstExistingResults` 的使用者片語那一半就是在測這個。
+        //
+        // 這整段（含上面的 Set 建構與陣列串接）只在 `flatKeyArray.count == 1` 時才有意義
+        // （下面的 map 也是靠這個條件才會真的改到任何東西），比照舊版程式碼原本就有的
+        // 短路寫法把整段算式包進同一個 guard，避免每一次多字讀音查詢都白做這些工。
+        if flatKeyArray.count == 1 {
+          let userPhraseValues = Set(userPhraseUnigrams.map(\.current))
+          let externalCompetitorScores = externalMainGrams
+            .filter { !userPhraseValues.contains($0.current) }
+            .map(\.probability)
+          let combinedTopScore = (rawAllUnigrams.map(\.probability) + externalCompetitorScores).max()
+          if let topScore = combinedTopScore {
+            userPhraseUnigrams = userPhraseUnigrams.map { currentUnigram in
+              guard currentUnigram.keyArray.count == 1 else { return currentUnigram }
+              return Homa.Gram(
+                keyArray: currentUnigram.keyArray,
+                value: currentUnigram.current,
+                score: Swift.min(topScore + 0.000114514, currentUnigram.probability)
+              )
+            }
           }
         }
         allUserPhraseUnigrams = userPhraseUnigrams
@@ -846,7 +891,25 @@ extension LMAssembly {
         rawAllUnigrams.append(contentsOf: getHaninSymbolMenuUnigrams())
       }
 
-      // 提前處理語彙置換。
+      // 外部詞庫主層在此追加：此時原廠辭典、NumPad、注音文、非漢字、標點、CNS、
+      // 英文詞頻、替代文字列、使用者符號、使用者片語（已於前段併入並前置）、磁帶／
+      // 倚天排序、日期時間、漢典符號選單等既有來源都已經追加完畢，外部詞庫這筆
+      // 排在它們全部之後，讓下面的 `consolidate(filter:)`——只保留每個值的首個
+      // 出現——把重複值留給既有來源，外部詞庫那筆（含其分數）整個被捨棄，
+      // 正好是規格 5.1 要的「既有結果優先」，不需要自備去重邏輯。
+      //
+      // 「值只看一份」的等價性——`consolidate` 只比對 `value`，等於規格 5.1 所講的
+      // (keyArray, value) 規則——僅在本次呼叫內每個來源都共用同一份 `keyArray`
+      // （這裡是 `flatKeyArray`）時成立；`partiallyMatch` 路徑是例外：
+      // 上面的 `lmUserPhrases.unigramsFor(keyPrefix:)` 可能回傳比 `flatKeyArray`
+      // 更長的鍵陣列（前綴比對），那些項目的 `keyArray` 並不相同，只是恰好也被拿來
+      // 跟本次查詢的其它結果一起去重。
+      //
+      // 刻意放在語彙置換迴圈之前追加：外部詞庫的 101k 筆主層條目不應是使用者
+      // 置換規則唯一碰不到的來源，讓下面的迴圈同樣套用到它身上。
+      rawAllUnigrams += externalMainGrams
+
+      // 語彙置換：對截至目前為止的所有候選（含剛併入的外部詞庫主層）套用一次。
       if !config.bypassUserPhrasesData, config.isPhraseReplacementEnabled {
         for i in 0 ..< rawAllUnigrams.count {
           let oldUnigram = rawAllUnigrams[i]
@@ -867,6 +930,7 @@ extension LMAssembly {
           lmFiltered.unigramsFor(key: keyChain, keyArray: flatKeyArray).map(\.current)
         )
       rawAllUnigrams.consolidate(filter: dataAsFilter)
+      applyChinesePhraseLearning(to: &rawAllUnigrams, keyArrays: [flatKeyArray], filteredValues: dataAsFilter)
       rawAllUnigrams.sort { $0.probability > $1.probability }
       // Store in LRU cache with size limit
       unigramLRUCache[cacheKey] = rawAllUnigrams
@@ -890,11 +954,16 @@ extension LMAssembly {
     /// 但是，LMCoreEX 對 2010-2013 年等舊 mac 機種而言，讀取速度異常緩慢。
     /// 於是 LMCoreJSON 就出場了，專門用來讀取原廠的 JSON 格式的辭典。
 
+    // 注意：以下 static 成員（lmCassette、lmPlainBopomofo、lmEnglishWords、factoryTrie，
+    // 以及 LearningDB 擴充內的學習資料庫連線）皆為程序層級共用狀態，
+    // 刻意跨所有 LMI 副本共享。單元測試若會載入／卸除／替換這些狀態，
+    // 其 suite 必須掛上 `.exclusiveLMGlobalState`
+    // （見 Tests/LangModelAssemblyTests/_LMGlobalStateExclusiveTrait.swift），
+    // 否則 Swift Testing 的跨 suite 平行排程會讓測試互相干擾。
+
     // 磁帶資料模組。「currentCassette」對外唯讀，僅用來讀取磁帶本身的中繼資料（Metadata）。
     static var lmCassette = LMCassette()
     static var lmPlainBopomofo = LMPlainBopomofo()
-    // 「中／英解讀偏好」記憶（注音／英文混合輸入模式所需）。
-    let interpretationPreferences: LMAssembly.InterpretationPreferenceStore
 
     // 英文詞頻資料模組（注音／英文混合輸入模式所需），資料為套件內建資源。
     static var lmEnglishWords = LMCoreEX(
@@ -907,6 +976,13 @@ extension LMAssembly {
     /// 原廠辭典世代計數器：每次原廠辭典被重新載入或解除安裝時遞增。
     /// 供 `unigramsFor` 的 LRU cache fingerprint 使用，確保切換原廠辭典後舊快取自動失效。
     nonisolated static let mtxFactoryGeneration: NSMutex<Int> = .init(0)
+
+    /// 外部詞庫世代計數器：每次外部詞庫被載入或卸除時遞增（見
+    /// `LMInstantiator_ExternalLexiconExtension.swift` 的 `loadExternalLexicon`／
+    /// `unloadExternalLexicon`）。供 `unigramsFor` 的 LRU cache fingerprint 使用，
+    /// 確保偏好未變、但詞庫檔案本身被替換（例如使用者資料夾切換、重新載入）時，
+    /// 舊快取仍會自動失效，而不是繼續回傳舊詞庫的結果。
+    nonisolated static let mtxExternalLexiconGeneration: NSMutex<Int> = .init(0)
 
     nonisolated static var factoryTrie: VanguardTrie.TextMapTrie? {
       get {
@@ -1051,6 +1127,8 @@ extension LMAssembly {
       hasher.combine(config)
       hasher.combine(Self.mtxFactoryGeneration.value)
       hasher.combine(Self.mtxRuntimeEnglishGeneration.value)
+      hasher.combine(Self.mtxExternalLexiconGeneration.value)
+      hasher.combine(Self.mtxChinesePhraseLearningGeneration.value)
       let fingerprint = hasher.finalize()
       if fingerprint != unigramCacheFingerprint {
         unigramLRUCache.removeAll(keepingCapacity: true)
@@ -1243,6 +1321,13 @@ extension LMAssembly {
           }.map(\.current)
         )
       rawAllUnigrams.consolidate(filter: dataAsFilter)
+      // 多讀音查詢：只對結果中實際出現、且屬於展開讀音的讀音套用長期學習。
+      let expandedKeyArraySet = Set(expandedKeyArrays)
+      var resultKeyArraySet = Set<[String]>()
+      let resultKeyArrays = rawAllUnigrams.map(\.keyArray).filter {
+        expandedKeyArraySet.contains($0) && resultKeyArraySet.insert($0).inserted
+      }
+      applyChinesePhraseLearning(to: &rawAllUnigrams, keyArrays: resultKeyArrays, filteredValues: dataAsFilter)
       rawAllUnigrams.sort { $0.probability > $1.probability }
       unigramLRUCache[cacheKey] = rawAllUnigrams
       if unigramLRUCache.count > 1_024 {

@@ -1454,12 +1454,12 @@ extension InputHandlerTests {
     let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
     defer {
       cleanup()
-      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.clearLearningData()
       LMAssembly.LMInstantiator.disconnectEnglishWordsData()
       testHandler.clear()
     }
 
-    testHandler.currentLM.memorizeInterpretationPreference(lettersKey: "ai", prefersEnglish: true)
+    testHandler.currentLM.memorizeInterpretationPreference(keyseq: "ai", context: "", prefersEnglish: true)
     typeSentence("ai ")
     #expect(testHandler.assembler.actualKeys == ["ai", " "])
     testHandler.assembler.cursor = 1 // 游標移到英文節點之後。
@@ -1479,12 +1479,12 @@ extension InputHandlerTests {
     let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
     defer {
       cleanup()
-      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.clearLearningData()
       LMAssembly.LMInstantiator.disconnectEnglishWordsData()
       testHandler.clear()
     }
 
-    testHandler.currentLM.memorizeInterpretationPreference(lettersKey: "ai", prefersEnglish: true)
+    testHandler.currentLM.memorizeInterpretationPreference(keyseq: "ai", context: "", prefersEnglish: true)
     typeSentence("ai ")
     #expect(testHandler.assembler.actualKeys == ["ai", " "])
     testHandler.assembler.cursor = 1
@@ -1526,7 +1526,7 @@ extension InputHandlerTests {
     let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
     defer {
       cleanup()
-      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.clearLearningData()
       LMAssembly.LMInstantiator.disconnectEnglishWordsData()
       testHandler.clear()
     }
@@ -1574,7 +1574,7 @@ extension InputHandlerTests {
     let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
     defer {
       cleanup()
-      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.clearLearningData()
       LMAssembly.LMInstantiator.disconnectEnglishWordsData()
       testHandler.clear()
     }
@@ -1606,13 +1606,13 @@ extension InputHandlerTests {
     let cleanup = injectTemporaryGrams(testHandler, "ㄇㄛ 摸 -1")
     defer {
       cleanup()
-      testHandler.currentLM.clearInterpretationPreferences()
+      LMAssembly.LMInstantiator.clearLearningData()
       LMAssembly.LMInstantiator.disconnectEnglishWordsData()
       testHandler.clear()
     }
 
     // 已學得英文偏好。
-    testHandler.currentLM.memorizeInterpretationPreference(lettersKey: "ai", prefersEnglish: true)
+    testHandler.currentLM.memorizeInterpretationPreference(keyseq: "ai", context: "", prefersEnglish: true)
     typeSentence("ai ")
     #expect(testHandler.assembler.actualKeys == ["ai", " "])
     testHandler.assembler.cursor = 1
@@ -1711,7 +1711,7 @@ extension InputHandlerTests {
   // MARK: - Fileprivate Helpers.
 
   /// 同步載入英文詞頻資料（套件內建資源），供測試使用。
-  fileprivate func loadEnglishWordsDataSynchronously() {
+  func loadEnglishWordsDataSynchronously() {
     let originalAsyncLoading = LMAssembly.LMInstantiator.asyncLoadingUserData
     LMAssembly.LMInstantiator.asyncLoadingUserData = false
     defer { LMAssembly.LMInstantiator.asyncLoadingUserData = originalAsyncLoading }
@@ -1719,19 +1719,20 @@ extension InputHandlerTests {
   }
 
   /// 準備啟用了英文詞頻資料的混輸測試環境。
-  fileprivate func prepareEnglishLexiconMixedHandler() throws
+  func prepareEnglishLexiconMixedHandler() throws
     -> (handler: MockInputHandler, session: MockSession) {
     let prepared = try prepareMixedModeHandler()
     // triageInput 每個按鍵都會 syncPrefs()，故偏好與 config 必須同步設定。
     prepared.handler.prefs.englishLexiconDetectionEnabled = true
     loadEnglishWordsDataSynchronously()
+    LMAssembly.LMInstantiator.useInMemoryLearningDatabase()
     prepared.handler.currentLM.setOptions { config in
       config.isEnglishWordsEnabled = true
     }
     return prepared
   }
 
-  fileprivate func prepareMixedModeHandler() throws -> (handler: MockInputHandler, session: MockSession) {
+  func prepareMixedModeHandler() throws -> (handler: MockInputHandler, session: MockSession) {
     guard let testHandler, let testSession else {
       struct MissingTestFixture: Error {}
       Issue.record("testHandler and testSession at least one of them is nil.")
@@ -1747,7 +1748,7 @@ extension InputHandlerTests {
     return (testHandler, testSession)
   }
 
-  fileprivate func injectTemporaryGrams(_ handler: MockInputHandler, _ kanjiData: String) -> (() -> ()) {
+  func injectTemporaryGrams(_ handler: MockInputHandler, _ kanjiData: String) -> (() -> ()) {
     let extractedGrams = extractGrams(from: kanjiData)
     extractedGrams.forEach {
       handler.currentLM.insertTemporaryData(unigram: $0, isFiltering: false)

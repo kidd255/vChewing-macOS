@@ -102,6 +102,18 @@ extension SettingsPanesCocoa {
                 fixWidth: innerContentWidth,
                 prefUITab: .tabBehavior
               )
+              UserDef.kShowAlternativesOnCursorMove.renderCocoa(
+                fixWidth: innerContentWidth,
+                prefUITab: .tabBehavior
+              )
+              UserDef.kAutoCompletionEnabled.renderCocoa(
+                fixWidth: innerContentWidth,
+                prefUITab: .tabBehavior
+              )
+              UserDef.kSpellingHintEnabled.renderCocoa(
+                fixWidth: innerContentWidth,
+                prefUITab: .tabBehavior
+              )
             }?.boxed()
             NSStackView.buildSection(width: innerContentWidth) {
               UserDef.kSpaceKeyBehaviorAgainstICB.renderCocoa(

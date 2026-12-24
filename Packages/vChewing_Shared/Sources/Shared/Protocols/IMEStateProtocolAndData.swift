@@ -12,6 +12,61 @@ import Foundation
 
 public typealias CandidateInState = (keyArray: [String], value: String)
 
+// MARK: - AutoCompletionSuggestion
+
+/// 自動完成的建議：`kind` 決定帶入方式；`prefix` 為計算當時的緩衝區或節點 key（帶入時核對）；
+/// `suffix` 為顯示用的剩餘後綴；`replacementKeys`／`replacementValue` 為帶入後的 key 與值
+/// （字母緩衝區情境不使用）；`sourceKeyCount` 為被取代的 key 數（字母緩衝區為 0）。
+public struct AutoCompletionSuggestion: Equatable, Hashable, Sendable {
+  public enum Kind: String, Sendable {
+    /// 混輸緩衝區內的字母（尚未入格）。
+    case letters
+    /// 已入格的英文節點。
+    case englishNode
+    /// 已入格的中文節點。
+    case chinese
+  }
+
+  public init(
+    kind: Kind,
+    prefix: String,
+    suffix: String,
+    replacementKeys: [String],
+    replacementValue: String,
+    sourceKeyCount: Int
+  ) {
+    self.kind = kind
+    self.prefix = prefix
+    self.suffix = suffix
+    self.replacementKeys = replacementKeys
+    self.replacementValue = replacementValue
+    self.sourceKeyCount = sourceKeyCount
+  }
+
+  public var kind: Kind
+  public var prefix: String
+  public var suffix: String
+  public var replacementKeys: [String]
+  public var replacementValue: String
+  public var sourceKeyCount: Int
+}
+
+// MARK: - AlternativeTarget
+
+/// 替代文字列的目標段落（key 座標）。`keyCount` 為 1；跨段合併類（前一英文節點＋本音節）為 2，
+/// 此時 `keyOffset` 指英文節點起點。`segmentIndex` 對應 `displayTextSegments`，供粗底線標示。
+public struct AlternativeTarget: Equatable, Hashable, Sendable {
+  public init(keyOffset: Int, keyCount: Int, segmentIndex: Int) {
+    self.keyOffset = keyOffset
+    self.keyCount = keyCount
+    self.segmentIndex = segmentIndex
+  }
+
+  public var keyOffset: Int
+  public var keyCount: Int
+  public var segmentIndex: Int
+}
+
 // MARK: - IMEStateProtocol
 
 // 所有 IMEState 均遵守該協定：
@@ -94,6 +149,22 @@ extension IMEStateProtocol {
     return result
   }
 
+  public static func ofAlternatives(
+    candidates: [CandidateInState],
+    displayTextSegments: [String],
+    cursor: Int,
+    target: AlternativeTarget
+  )
+    -> Self {
+    var result = Self(.init(), type: .ofAlternatives)
+    result.data.displayTextSegments = displayTextSegments
+    result.data.cursor = cursor
+    result.data.marker = cursor
+    result.data.candidates = candidates
+    result.data.alternativeTarget = target
+    return result
+  }
+
   public static func ofSymbolTable(node: CandidateNode) -> Self {
     .init(IMEStateData(), type: .ofSymbolTable, node: node)
   }
@@ -158,7 +229,7 @@ extension IMEStateProtocol {
   /// 該參數僅用作輔助判斷。在 InputHandler 內使用的話，必須再檢查 !compositor.isEmpty。
   public var hasComposition: Bool {
     switch type {
-    case .ofCandidates, .ofInputting, .ofMarking: return true
+    case .ofAlternatives, .ofCandidates, .ofInputting, .ofMarking: return true
     default: return false
     }
   }
@@ -166,7 +237,7 @@ extension IMEStateProtocol {
   public var isCandidateContainer: Bool {
     switch type {
     case .ofSymbolTable: return !node.members.isEmpty
-    case .ofAssociates, .ofCandidates, .ofInputting: return !candidates.isEmpty
+    case .ofAlternatives, .ofAssociates, .ofCandidates, .ofInputting: return !candidates.isEmpty
     default: return false
     }
   }
@@ -282,6 +353,13 @@ public struct IMEStateData {
   /// 永遠儲存原始（未經 BPMFVS 投影）的文字資料。
   /// 當為 nil 時，退回至 displayTextSegments（即後者亦為原始資料）。
   public var rawDisplayTextSegments: [String]?
+
+  /// 替代文字列的目標段落；`.ofInputting`（被動預覽）與 `.ofAlternatives` 皆可帶。
+  public var alternativeTarget: AlternativeTarget?
+  /// 與 `candidates` 一一對應的解讀 token（僅 `.ofAlternatives` 使用）。
+  public var alternativeTokens: [String] = []
+  /// 自動完成的建議（只在 `.ofInputting` 且游標位於尾端時出現）。
+  public var autoCompletion: AutoCompletionSuggestion?
 
   public var highlightedCandidateIndex: Int? {
     didSet {

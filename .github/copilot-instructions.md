@@ -40,7 +40,7 @@ This file provides GitHub Copilot-specific coding instructions. For comprehensiv
 
 ## Tests and Tooling
 - GitHub Coding Agent can only access Linux devenv in most times. `./Packages/vChewing_Typewriter/` is the Linux-compilable target that the developer usually ask GitHub Coding Agent to work on. This package and `./Packages/vChewing_Homa/` are the primary places to add migration-related tests.
-- Dictionary files are managed manually by the developer in another repository and is used as a git submodule here. Factory lexicons are now in Vanguard TextMap format (`.txtMap` + `.revlookup`); the `CSQLite3` dependency has been removed from `LangModelAssembly`. Regenerate lexicon assets via `make update` when explicitly instructed.
+- Dictionary files are managed manually by the developer in another repository and is used as a git submodule here. Factory lexicons are now in Vanguard TextMap format (`.txtMap` + `.revlookup`); the factory-lexicon `CSQLite3` code path has been removed from `LangModelAssembly`; `CSQLite3Lib` is now used only by the `LearningDBKit` target (user-learning database) inside that package. Regenerate lexicon assets via `make update` when explicitly instructed.
 
 ## Git Commit Convention
 

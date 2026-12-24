@@ -192,7 +192,8 @@ extension LMAssembly {
       key: String,
       keyArray: [String]? = nil,
       omitNonTemporarySingleCharNonSymbolUnigrams: Bool = false,
-      factorySingleReadingValueHashes: Set<Int> = []
+      factorySingleReadingValueHashes: Set<Int> = [],
+      includeTemporaryData: Bool = true
     )
       -> [Homa.Gram] {
       let keyArray = keyArray ?? key.split(separator: "-").map(\.description)
@@ -246,7 +247,7 @@ extension LMAssembly {
           grams.append(Homa.Gram(keyArray: keyArray, value: theValue, score: theScore))
         }
       }
-      if let arrOtherRecords: [Homa.Gram] = temporaryMap[key] {
+      if includeTemporaryData, let arrOtherRecords: [Homa.Gram] = temporaryMap[key] {
         // 完全排除使用者詞庫中的單漢字結果（除非原廠辭典並未包含這個配對），避免其影響組字結果。
         let arrOtherRecordsFiltered = arrOtherRecords.filter {
           guard omitUserPhrases else { return true }

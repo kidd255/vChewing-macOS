@@ -52,6 +52,9 @@ public protocol InputHandlerProtocol: AnyObject {
   var strCodePointBuffer: String { get set } // 內碼輸入專用組碼區
   var calligrapher: String { get set } // 磁帶專用組筆區
   var mixedAlphanumericalBuffer: String { get set } // 混輸暫存 ASCII 緩衝區
+  /// 本次組字中經候選窗、替代文字列或自動完成手動選定的 (讀音, 字詞) 比對鍵；`clear()` 時清空。
+  /// 供中文長期選字學習區分手動選字與 Tab 輪替（Homa 的輪替也會把節點標為 explicit）。
+  var manuallySelectedPhraseKeys: Set<String> { get set }
   var composer: Tekkon.Composer { get set } // 注拼槽
   var assembler: Homa.Assembler { get set } // 組字器
 }
@@ -174,6 +177,36 @@ private struct KeyDropContext {
   }
 }
 
+// MARK: - KeyboardParser 與 Tekkon 注拼槽排列種類的對應表
+
+extension KeyboardParser {
+  /// 轉換為 Tekkon 注拼槽所使用的注音排列種類。
+  /// - Remark: 集中維護單一對應表，供 `ensureKeyboardParser()` 與注音提示框
+  ///   （`SpellingHintProvider`／`decorateWithSpellingHint(_:)`）共用，避免多處各自維護一份 switch
+  ///   而在日後增添排列時彼此失準。
+  var tekkonMandarinParser: Tekkon.MandarinParser {
+    switch self {
+    case .ofStandard: .ofDachen
+    case .ofDachen26: .ofDachen26
+    case .ofETen: .ofETen
+    case .ofHsu: .ofHsu
+    case .ofETen26: .ofETen26
+    case .ofIBM: .ofIBM
+    case .ofMiTAC: .ofMiTAC
+    case .ofFakeSeigyou: .ofFakeSeigyou
+    case .ofSeigyou: .ofSeigyou
+    case .ofStarlight: .ofStarlight
+    case .ofAlvinLiu: .ofAlvinLiu
+    case .ofHanyuPinyin: .ofHanyuPinyin
+    case .ofSecondaryPinyin: .ofSecondaryPinyin
+    case .ofYalePinyin: .ofYalePinyin
+    case .ofHualuoPinyin: .ofHualuoPinyin
+    case .ofUniversalPinyin: .ofUniversalPinyin
+    case .ofWadeGilesPinyin: .ofWadeGilesPinyin
+    }
+  }
+}
+
 extension InputHandlerProtocol {
   // MARK: - Functions dealing with Homa.
 
@@ -205,6 +238,7 @@ extension InputHandlerProtocol {
     currentLM.purgeInputTokenHashMap()
     currentTypingMethod = .vChewingFactory
     backupCursor = nil
+    manuallySelectedPhraseKeys.removeAll()
   }
 
   public func removeBackupCursor() {
@@ -246,6 +280,15 @@ extension InputHandlerProtocol {
     explicitlyChosen: Bool = false
   ) {
     let theCandidate: Homa.CandidatePair = .init(candidate)
+    if explicitlyChosen { noteManualPhraseSelection(keyArray: theCandidate.keyArray, value: theCandidate.value) }
+
+    // 英文前綴補全：候選與節點皆為英文 key 但不同 → 以整詞替換節點。
+    if applyEnglishCompletionIfNeeded(candidate: theCandidate) {
+      if moveCursorAfterSelectingCandidate, respectCursorPushing {
+        try? assembler.jumpCursorBySegment(to: .front)
+      }
+      return
+    }
 
     // 注音／英文混合輸入：跨解讀互換候選（候選 keyArray 與節點 key 分屬
     // 英文／注音兩種解讀）無法以一般覆寫流程套用，須先就地重斷詞。
@@ -365,15 +408,14 @@ extension InputHandlerProtocol {
     else {
       return
     }
-    let gridOverrideStatusMirror = assembler.createNodeOverrideStatusMirror()
-    let currentAssembledSentence = assembler.assembledSentence
-    let (currentCursor, currentMarker) = (assembler.cursor, assembler.marker)
-    defer {
-      assembler.restoreFromNodeOverrideStatusMirror(gridOverrideStatusMirror)
-      assembler.assembledSentence = currentAssembledSentence
-      assembler.cursor = currentCursor
-      assembler.marker = currentMarker
-    }
+    // 完整快照組字器（含 Node 的硬拷貝）並整體還原，而非只還原節點覆寫鏡照、組句結果、
+    // 游標與 marker 這幾項。C 的 `applyEnglishCompletionIfNeeded`（與 B 的
+    // `applyCrossInterpretationSwapIfNeeded`）會透過 dropKey／insertKey 直接改動
+    // `assembler.keys`（原始鍵陣列），若只做淺層還原，`keys` 會在預覽結束後
+    // 繼續殘留變動、與已還原的組句結果互相矛盾。`Homa.Assembler(from:)` 即為此需求
+    // 而生的深拷貝建構子（見其文件註解），故整顆置換回去最為安全。
+    let assemblerBackup = Homa.Assembler(from: assembler)
+    defer { assembler = assemblerBackup }
     var theState = session.state
     consolidateNode(
       candidate: highlightedPair,
@@ -400,25 +442,7 @@ extension InputHandlerProtocol {
 
   /// 給注拼槽指定注音排列或拼音輸入種類之後，將注拼槽內容清空。
   public func ensureKeyboardParser() {
-    switch currentKeyboardParserType {
-    case .ofStandard: composer.ensureParser(arrange: .ofDachen)
-    case .ofDachen26: composer.ensureParser(arrange: .ofDachen26)
-    case .ofETen: composer.ensureParser(arrange: .ofETen)
-    case .ofHsu: composer.ensureParser(arrange: .ofHsu)
-    case .ofETen26: composer.ensureParser(arrange: .ofETen26)
-    case .ofIBM: composer.ensureParser(arrange: .ofIBM)
-    case .ofMiTAC: composer.ensureParser(arrange: .ofMiTAC)
-    case .ofFakeSeigyou: composer.ensureParser(arrange: .ofFakeSeigyou)
-    case .ofSeigyou: composer.ensureParser(arrange: .ofSeigyou)
-    case .ofStarlight: composer.ensureParser(arrange: .ofStarlight)
-    case .ofAlvinLiu: composer.ensureParser(arrange: .ofAlvinLiu)
-    case .ofHanyuPinyin: composer.ensureParser(arrange: .ofHanyuPinyin)
-    case .ofSecondaryPinyin: composer.ensureParser(arrange: .ofSecondaryPinyin)
-    case .ofYalePinyin: composer.ensureParser(arrange: .ofYalePinyin)
-    case .ofHualuoPinyin: composer.ensureParser(arrange: .ofHualuoPinyin)
-    case .ofUniversalPinyin: composer.ensureParser(arrange: .ofUniversalPinyin)
-    case .ofWadeGilesPinyin: composer.ensureParser(arrange: .ofWadeGilesPinyin)
-    }
+    composer.ensureParser(arrange: currentKeyboardParserType.tekkonMandarinParser)
     composer.clear()
     composer.phonabetCombinationCorrectionEnabled = prefs.autoCorrectReadingCombination
       && !prefs.mixedAlphanumericalEnabled
@@ -723,7 +747,46 @@ extension InputHandlerProtocol {
     var finalCandidates: [CandidateInState] = arrCandidates.map { ($0.keyArray, $0.value) }
     // 注音／英文混合輸入：追加游標所在節點的跨解讀互換候選。
     finalCandidates.append(contentsOf: crossInterpretationSwapCandidates())
+    // 英文節點：追加前綴補全候選（call → called、calls…），與既有候選去重。
+    var seenCandidates = Set(finalCandidates.map { $0.keyArray.joined(separator: "-") + "\t" + $0.value })
+    for completion in englishCompletionCandidates() {
+      let signature = completion.keyArray.joined(separator: "-") + "\t" + completion.value
+      guard seenCandidates.insert(signature).inserted else { continue }
+      finalCandidates.append(completion)
+    }
+    // 外部詞庫隱藏層：不參與組句，只在所有既有候選之後追加，並對清單內既有項目去重。
+    let hiddenExternal = hiddenExternalCandidates(forSpansOf: finalCandidates)
+    if !hiddenExternal.isEmpty {
+      var seenPairs = Set(
+        finalCandidates.map { "\($0.keyArray.joined(separator: "-"))\t\($0.value)" }
+      )
+      for candidate in hiddenExternal {
+        let signature = "\(candidate.keyArray.joined(separator: "-"))\t\(candidate.value)"
+        guard !seenPairs.contains(signature) else { continue }
+        seenPairs.insert(signature)
+        finalCandidates.append(candidate)
+      }
+    }
     return finalCandidates
+  }
+
+  /// 既有候選所涵蓋的每一個讀音跨距，各自查外部詞庫的隱藏層，合併後依分數由高至低排序。
+  ///
+  /// 候選窗同時呈現多種詞長（`fetchRawQueriedCandidatesFromAssembler()` 的結果即如此），
+  /// 因此以既有候選的 `keyArray` 為準逐一查詢，不另外推算游標段落。
+  func hiddenExternalCandidates(forSpansOf candidates: [CandidateInState]) -> [CandidateInState] {
+    guard !candidates.isEmpty else { return [] }
+    var visitedSpans = Set<String>()
+    var grams: [Homa.Gram] = []
+    for candidate in candidates {
+      let span = candidate.keyArray.joined(separator: "-")
+      guard !visitedSpans.contains(span) else { continue }
+      visitedSpans.insert(span)
+      grams += currentLM.hiddenExternalUnigramsFor(keyArray: candidate.keyArray)
+    }
+    return grams
+      .sorted { $0.probability > $1.probability }
+      .map { (keyArray: $0.keyArray, value: $0.current) }
   }
 
   /// 移除重複候選字詞（以讀音 + 詞值做鍵），維持原順序。
@@ -847,6 +910,11 @@ extension InputHandlerProtocol {
           ? .withSpecified
           : .withTopGramScore
         let cursorForOverride = suggestion.overrideCursor ?? actualNodeCursorPosition
+        // 在拆詞前先排除受保護的目標。依字面查找時還要核對實際起點。
+        let protectedKeyCount = assembler.protectedKeyCount
+        guard cursorForOverride >= protectedKeyCount else {
+          return arrResult.stableSort { $0.1.probability > $1.1.probability }
+        }
         var effectiveCursorForOverride = cursorForOverride
         if let gramHit = assembler.assembledSentence.findGram(at: cursorForOverride) {
           if gramHit.gram.keyArray.count > newestSuggestedCandidate.keyArray.count {
@@ -883,7 +951,8 @@ extension InputHandlerProtocol {
           newestSuggestedCandidate.value,
           at: effectiveCursorForOverride,
           overrideType: overrideBehavior,
-          enforceRetokenization: true
+          enforceRetokenization: true,
+          minimumLocation: protectedKeyCount
         )
       }
     }
@@ -908,12 +977,27 @@ extension InputHandlerProtocol {
   }
 
   /// 生成標點符號索引鍵頭。
-  /// - Parameter input: 輸入的按鍵訊號。
+  /// - Parameters:
+  ///   - input: 輸入的按鍵訊號。
+  ///   - duringComposition: 當前是否正在組字（`state.hasComposition`）。
+  ///     僅供半形標點模式下判斷 Ctrl 是否要強制轉換為全形標點之用；
+  ///     預設為 `false`，以維持既有呼叫端（例如逐字選字模式判定）的行為不變。
   /// - Returns: 生成的標點符號索引鍵頭。
-  func generatePunctuationNamePrefix(withKeyCondition input: InputSignalProtocol) -> String? {
+  func generatePunctuationNamePrefix(
+    withKeyCondition input: InputSignalProtocol,
+    duringComposition: Bool = false
+  )
+    -> String? {
     if prefs.halfWidthPunctuationEnabled {
       let hasCtrlOrOption = input.isHoldingAny([.control, .option])
-      return hasCtrlOrOption ? nil : "_half_punctuation_"
+      guard hasCtrlOrOption else { return "_half_punctuation_" }
+      // 規格（§3.13、§10 列 19）：組字進行中時，Ctrl（不含 Option）＋標點鍵
+      // 必須強制輸出全形標點，即使使用者偏好半形標點。
+      // 若組字區為空（閒置狀態），則維持既有的直接放行（nil）語意，
+      // 讓 Ctrl/Option 熱鍵可正常穿透給宿主應用；同時刻意不更動 Option
+      // 的行為（規格並未提及 Option 應強制全形）。
+      guard duringComposition, input.isControlHeld, !input.isOptionHeld else { return nil }
+      return "_ctrl_punctuation_"
     }
     // 注意：這一行為 SHIFT+ALT+主鍵盤數字鍵專用，強制無視不同地區的鍵盤在這個按鍵組合下的符號輸入差異。
     // 但如果去掉「input.isMainAreaNumKey」這個限定條件的話，可能會影響其他依賴 Shift 鍵輸入的符號。
@@ -930,13 +1014,19 @@ extension InputHandlerProtocol {
   }
 
   /// 生成用以在詞庫內檢索標點符號按鍵資料的檢索字串陣列。
-  /// - Parameter input: 輸入的按鍵訊號。
+  /// - Parameters:
+  ///   - input: 輸入的按鍵訊號。
+  ///   - duringComposition: 當前是否正在組字，會轉呼給
+  ///     `generatePunctuationNamePrefix(withKeyCondition:duringComposition:)`。
   /// - Returns: 生成的標點符號索引字串。
-  func punctuationQueryStrings(input: InputSignalProtocol) -> [String]? {
+  func punctuationQueryStrings(input: InputSignalProtocol, duringComposition: Bool = false) -> [String]? {
     /// 如果仍無匹配結果的話，先看一下：
     /// - 是否是針對當前注音排列/拼音輸入種類專門提供的標點符號。
     /// - 是否是需要摁修飾鍵才可以輸入的那種標點符號。
-    guard let punctuationNamePrefix = generatePunctuationNamePrefix(withKeyCondition: input) else {
+    guard let punctuationNamePrefix = generatePunctuationNamePrefix(
+      withKeyCondition: input,
+      duringComposition: duringComposition
+    ) else {
       return nil
     }
     var result: [String] = []
@@ -1036,7 +1126,7 @@ extension InputHandlerProtocol {
 
 /// 組字區文字上限。
 /// - Remark: 該選項僅對不支援 IMKTextInput 協定的應用有用，就不交給 PrefMgr 了。
-private let compositorWidthLimit = 20
+let compositorWidthLimit = 20
 
 extension InputHandlerProtocol {
   /// 在爬取組字結果之前，先將即將從組字區溢出的內容遞交出去。
@@ -1056,6 +1146,13 @@ extension InputHandlerProtocol {
     while assembler.length > compositorWidthLimit {
       var delta = assembler.length - compositorWidthLimit
       let node = assembler.assembledSentence[0]
+      // 即將被推出組字區的英文節點也要記入使用計數。
+      if node.keyArray.count == 1, let key = node.keyArray.first, isLearnableEnglishNodeKey(key) {
+        currentLM.memorizeEnglishWordUsage(key: key, typedForm: node.value)
+      }
+      // 開始被推出組字區的中文字詞比照遞交記入長期選字學習；多字詞即使只推出前段也在此記一次，
+      // 剩下的讀音會重新組成別的節點，不會重複計數。
+      memorizeChineseGramIfLearnable(node)
       if node.isReadingMismatched {
         delta = node.keyArray.count
         textToCommit += node.asCandidatePair.value

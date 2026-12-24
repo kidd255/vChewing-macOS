@@ -48,6 +48,7 @@ let package = Package(
         "Typewriter",
         .product(name: "LangModelAssembly", package: "vChewing_LangModelAssembly"),
         .product(name: "LMAssemblyMaterials4Tests", package: "vChewing_LangModelAssembly"),
+        .product(name: "LearningDBKit", package: "vChewing_LangModelAssembly"),
         .product(name: "Homa", package: "vChewing_Homa"),
         .product(name: "HomaSharedTestComponents", package: "vChewing_Homa"),
         .product(name: "Shared", package: "vChewing_Shared"),

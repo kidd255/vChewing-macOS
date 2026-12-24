@@ -35,6 +35,8 @@ public protocol SessionCoreProtocol: AnyObject & CtlCandidateDelegate {
   var isASCIIMode: Bool { get }
   var clientMitigationLevel: Int { get }
   var ui: SessionUIProtocol? { get }
+  /// 前景程式的 bundle identifier；無法取得時為空字串。供逐程式範圍的學習資料使用。
+  var clientBundleIdentifier: String { get }
 
   // MARK: Handler
 
@@ -71,6 +73,9 @@ extension SessionCoreProtocol {
   /// - Darwin Session: 使用 `prefs.isDebugModeEnabled`
   var debugLogCondition: Bool { false }
 
+  /// 預設無前景程式資訊（只用全域學習範圍）。Darwin 的 `InputSession` 以 stored property 覆寫。
+  public var clientBundleIdentifier: String { "" }
+
   // MARK: switchState
 
   /// 針對傳入的新狀態進行調度、且將當前會話控制器的狀態切換至新狀態。
@@ -93,8 +98,13 @@ extension SessionCoreProtocol {
     case .ofDeactivated: break // macOS 不再處理 deactivated 狀態。
     case .ofAbortion, .ofCommitting, .ofEmpty:
       if next.type == .ofCommitting {
+        // 遞交前先讓組字器內的英文節點與中文字詞記入學習資料（放棄時不記）。
+        inputHandler?.memorizeCommittedEnglishSegments()
+        inputHandler?.memorizeCommittedChineseSegments()
         commit(text: next.textToCommit)
       } else if next.type == .ofEmpty, previous.hasComposition, let inputHandler {
+        inputHandler.memorizeCommittedEnglishSegments()
+        inputHandler.memorizeCommittedChineseSegments()
         let textToCommit = inputHandler.committableDisplayText(
           sansReading: previous.type != .ofInputting
         )
@@ -107,7 +117,7 @@ extension SessionCoreProtocol {
     case .ofInputting:
       commit(text: next.textToCommit, clearDisplayBeforeCommit: true)
     case .ofMarking: break
-    case .ofAssociates, .ofCandidates, .ofSymbolTable:
+    case .ofAlternatives, .ofAssociates, .ofCandidates, .ofSymbolTable:
       showTooltip(nil)
     }
     showTooltip(
@@ -142,6 +152,8 @@ extension SessionCoreProtocol {
       textToCommit = inputHandler.committableDisplayText(sansReading: sansReading)
     }
     if !inputHandler.mixedAlphanumericalBuffer.isEmpty {
+      // 這也是原始字母緩衝以 ASCII 原文送出的路徑（失焦、切換模式、選單動作等），須一併學習。
+      inputHandler.memorizeRawLetterSegmentIfWordLike(inputHandler.mixedAlphanumericalBuffer)
       textToCommit += inputHandler.mixedAlphanumericalBuffer
     }
     switchState(.ofCommitting(textToCommit: textToCommit))

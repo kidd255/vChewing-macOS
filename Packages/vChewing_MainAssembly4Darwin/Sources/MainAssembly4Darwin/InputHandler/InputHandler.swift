@@ -76,6 +76,7 @@ public final class InputHandler: @MainActor InputHandlerProtocol {
   public var strCodePointBuffer = "" // 內碼輸入專用組碼區
   public var calligrapher = "" // 磁帶專用組筆區
   public var mixedAlphanumericalBuffer = "" // 混輸暫存 ASCII 緩衝區
+  public var manuallySelectedPhraseKeys: Set<String> = [] // 手動選字的 (讀音, 字詞) 比對鍵
   public var composer: Composer = .init() // 注拼槽
   public var assembler: Assembler // 組字器
 

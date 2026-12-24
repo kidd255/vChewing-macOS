@@ -143,7 +143,7 @@ extension LMMgr {
     return (entriesDiscovered, result)
   }
 
-  private static func batchImportUserPhrasePairs(
+  static func batchImportUserPhrasePairs(
     allPhrasesCHT: [UserPhraseInsertable],
     allPhrasesCHS: [UserPhraseInsertable]
   )

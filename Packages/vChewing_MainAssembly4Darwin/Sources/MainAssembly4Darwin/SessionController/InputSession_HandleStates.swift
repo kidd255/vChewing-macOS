@@ -23,7 +23,7 @@ extension SessionProtocol {
     case .ofAbortion, .ofCommitting, .ofEmpty: false
     case .ofInputting: true
     case .ofMarking: true
-    case .ofAssociates, .ofCandidates, .ofSymbolTable: true
+    case .ofAlternatives, .ofAssociates, .ofCandidates, .ofSymbolTable: true
     }
     guard let display else { return }
     if display {

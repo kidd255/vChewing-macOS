@@ -46,6 +46,11 @@ extension LMAssembly.LMInstantiator {
     lxPerceptor.loadData(fromURL: fileURL)
   }
 
+  /// 取出目前的選字記憶內容，供檢視與除錯用途（例如 `--dump-pom`）。
+  public func retrievePOMData() -> [LMAssembly.LXPerceptor.KeyPerceptionPair] {
+    lxPerceptor.getSavableData()
+  }
+
   nonisolated public func savePOMData(toURL fileURL: URL? = nil) {
     lxPerceptor.saveData(toURL: fileURL)
   }

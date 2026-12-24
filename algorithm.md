@@ -122,7 +122,22 @@ Typewriter 是可以在 Linux 系統下建置的 Swift Package，以一個比較
 
 核心實作：Packages/vChewing_Homa/Sources/Homa/Homa_MainComponents/Homa_PathFinder.swift
 
-- 令 keyCount 為鍵序列長度；建立陣列：
+#### 連續輸入的前文保護
+
+Typewriter 在連續注音與拼音輸入時設定 `assembler.revisableKeyCount = 6`。逐字選字模式、磁帶模式及獨立使用的 Homa 預設保留整句尋路。以下規則適用於在組字區尾端繼續輸入的情況。
+
+- 每次加入讀音後，最近六個讀音可以重新選字。若分界落在原有詞的中間，整個詞都保留。計算依據是讀音數，顯示文字的字元數可能與它不同。
+- 最近六個讀音之內，已經組成的多字詞也有基本的穩定性。後面的讀音若要從詞的中間拆開它，新路徑的總分必須高出 0.75 以上。例如「差異＋是」與「差＋意識」只差 0.05，因此維持「差異是」。單字併成詞、詞延伸成更長的詞，以及分數明顯較高的修正都不受影響。
+- 手動選定的詞和標點都會讓保護範圍延伸到該節點的結尾。漸退記憶（POM）在拆詞前檢查目標位置，套用建議時再檢查候選詞的實際起點。
+- 受保護的字詞仍留在組字區，沿用原本的手選標記。使用者可以將游標移回前文插字、刪字或改選。修改詞庫後主動更新既有節點時，會重新評估整句。
+
+例如先輸入「ㄎㄜ」再輸入「ㄐㄧˋ」，近期的「顆」仍可改成「科技」。若組字區已有六個讀音且開頭是「科技」，第七個讀音加入時，分界落在「科」與「技」之間，因此保留「科技」整個詞。跨過這個界線的長詞仍可手動選取。
+
+#### 計算可調整區段的路徑
+
+PathFinder 沿用受保護的節點，將最後一詞傳給雙元圖查詢。以下位置以可調整區段的起點為零，`keyCount` 只計算該段讀音。完成回溯後再把結果接到前文後方。
+
+- 建立兩個長度為 `keyCount + 1` 的陣列
   - dp[i]：到達位置 i 的最佳分數（預設負無限，dp[0]=0）
   - parent[i]：到達 i 的最佳前驅節點（Node）
 - 對每個可達位置 i，枚舉該起點的所有節點（length, node）：
@@ -186,9 +201,69 @@ LangModelAssembly 對多個子語言模型進行匯整、去重、替換與增�
 - **候選窗跨解讀互換**（`InputHandler_CrossInterpretationSwap.swift`）：游標在英文
   節點上時，候選清單追加「注音重解讀」候選；游標在陰平單讀音節點上、且反查鍵序
   為已知英文詞時，追加「英文原文」候選。選擇跨解讀候選時就地重斷詞並釘選。
-- **解讀偏好記憶**（`lmInterpretationPreference.swift`）：使用者手動互換某字母序列
-  的解讀後，該偏好被記住（LRU 上限 256、JSON 持久化）；同一序列的下一次輸入直接
-  以偏好解讀呈現，且優先於啟發式判斷。逐值的選字學習則沿用既有 POM 機制。
+- **解讀偏好記憶**（`LMInstantiator_LearningDBExtension.swift`）：使用者手動互換某字母序列
+  的解讀後，以「（鍵序, 前文）→ 解讀」記入使用者學習資料庫；查詢採**嚴格上下文**（前文
+  必須完全相同，前文定義為目標節點之前最近一個非純空白節點的顯示文字，句首為空字串），
+  逐程式範圍優先、再退全域，取採用次數最高者（平手取較新者）。命中時優先於啟發式判斷。
+- **使用者學習資料庫**（`LearningDBKit`，SQLite，檔名 `vChewing_user-learning.sqlite`，
+  與 POM 資料同層；schema v2）：三張表 `english_word_usage(scope, word, typed_form, user_count,
+  update_time)`、`interpretation_preference(scope, keyseq, context, interpretation,
+  count, update_time)` 與 `chinese_phrase_usage(scope, reading, value, user_count, update_time)`
+  （見下方「中文長期選字學習」），`scope` 為空字串（全域）或前景程式 bundle identifier。遞交時
+  對組字格內每個英文節點、以及以 ASCII 原文送出且符合 `^[A-Za-z]{2,}$` 的原始字母緩衝，
+  於全域與前景程式兩個範圍各記一次；學習到的詞進入英文 unigram 供給鏈（讓詞「在庫」、
+  不再被 Space 撕裂），分數為詞頻表分數（無則 -6.0）加 `min(1.0, 0.25 × log2(1 +
+  user_count))`。三張表的次數共用上限 1,000,000（`maxLearnedCount`）：記錄時飽和遞增（`saturatingIncrement`；
+  英文詞與解讀偏好的 SQL 加一也以 `MIN(次數 + 1, 上限)` 限制在上限內）、匯入時先夾到上限，持久化的超大次數
+  （例如被竄改的 `Int.max`）加一時不會溢位。
+  維護：閒置 20 天以上計數減半、減至 0 者刪除、每範圍保留 2000 筆，每 24 小時執行一次。
+  「清除臨時記憶語彙資料」選單動作一併清空本資料庫。英文詞與解讀偏好兩張表的讀寫
+  皆受 `EnglishLexiconDetectionEnabled` 控制。
+- **中文長期選字學習**（`LearningDBKit` 的 `chinese_phrase_usage(scope, reading, value, user_count,
+  update_time)`、`LMInstantiator_ChinesePhraseLearningExtension.swift`、`InputHandler_UserLearning.swift`）：
+  遞交時（含溢出遞交），組字格內手動選過的中文字詞於全域與前景程式兩個範圍記為
+  `max(自身＋1, 同讀音其他最高＋1)`（飽和於共用上限 1,000,000），其餘已有紀錄者只更新時間。「手動選過」指節點為
+  `GramInPath.isExplicit`，且其 (讀音, 字詞) 曾由候選窗選字、手動套用替代文字列或帶入自動完成記入
+  `manuallySelectedPhraseKeys`（`clear()` 時清空）；Homa 的 Tab 輪替也會把節點標為 explicit，所以不能單看
+  `isExplicit`。Tab 輪替、POM 自動套用與打字時自動重新套用記住的替代文字都不算，Esc 放棄不學。
+  `unigramsFor` 兩條查詢路徑在 `consolidate(filter:)` 之後、排序之前，依前景程式範圍（無則全域）的紀錄
+  把學過的字詞提升為 `該讀音最高分 + 0.000114514 × (n − rank)`；只處理 keyArray 完全相同的條目、過濾清單
+  優先、只存在於外部詞庫隱藏層的學過字詞一併併入。受「在敲字時自動套用來自漸退記憶模組的建議」控制，磁帶與
+  逐字選字模式不作用；維護規則同英文詞（閒置 20 天減半、每範圍 2000 筆）。POM 於組字後依前後文套用，衝突時
+  優先。候選窗右鍵選單的「加權」視同一次手動選字，但在系統驗證對話框內（`isLearningSuppressedForCurrentClient`，
+  即 `com.apple.SecurityAgent`）不記錄；「降權」與「濾除」以 `forgetChinesePhrase` 刪除該 (讀音, 字詞) 在所有範圍
+  的紀錄（不受開關影響），且繁、簡兩種寫法（目前輸入模式的字詞與其 `ChineseConverter.crossConvert` 結果）都刪，因為
+  簡繁模式共用同一個學習資料庫。ASUS 匯入時，某讀音有非預設詞進長期學習，ASUS 資料中該讀音的預設詞也以其次數一併
+  匯入，保留 ASUS 的相對排序；這個配對跨檔案進行（各檔案的中文條目先併入批次，全部處理完才由
+  `routeChineseEntries` 一次分流），只有預設詞、沒有同音詞的讀音不匯入。偏好「以固定順序來陳列選字窗內的候選字」
+  （`UseFixedCandidateOrderOnSelection`）只管 POM，長期學習的提升不受其影響。
+- **其他輸入法學習資料匯入**（`AsusSmartInputDBKit`＋`LMMgr_AsusDataImporter*.swift`）：讀取已解密的
+  ASUS 智慧輸入法使用者資料庫（以表名判別中文／英文／偏好三種檔），中文詞依「原廠有且非預設 → 中文長期
+  選字學習（次數 MAX 合併；判斷預設時暫停學習提升；同讀音的預設詞隨之一併匯入，配對跨檔案進行）、原廠無 → 使用者片語」
+  分流，英文詞與解讀偏好以 MAX 合併進使用者學習資料庫；逐程式表併入全域；
+  比照奇摩匯入器走設定面板與命令列入口。倉庫只含讀取器與對應邏輯，不含任何資料或解密實作。
+- **替代文字列（↑）**（`AlternativeListBuilder.swift`＋`InputHandler_Alternatives.swift`）：混合輸入下，
+  游標後方的音節以靜態排列鍵位反查原始鍵序，純函式枚舉「注音文／字母前綴＋較短音節的字／字母＋調號／
+  原始鍵／前一英文節點尾字母併入」五類解讀；被動層以 tooltip 預覽並粗底線標示目標，↑ 進入
+  `.ofAlternatives` 狀態由候選窗橫向呈現。套用沿用 dropKey／insertKey／`withSpecified` 釘選，字面解讀
+  以執行期字面 gram（分數 −114）暫存。所選解讀以結構化 token（`bopomofo`、`letters-tone`、`raw-keys`、
+  `split:<i>`、`merge:<i>`；A 的 `english`／`phonetic` 為特例）連同前文寫入使用者學習資料庫，
+  聲調鍵確認音節時查（原始鍵序, 前文）命中即直接套用。
+- **自動完成與英文前綴補全**（`AutoCompletionProvider.swift`＋`InputHandler_AutoCompletion.swift`＋
+  `LMInstantiator_AutoCompletionExtension.swift`）：游標在組字區尾端時，依尾端內容（字母緩衝區／英文節點／
+  中文節點）查一筆更長的詞——英文以 `keys(matchingPrefix:)` 走學習資料庫、使用者片語、詞頻表；中文以使用者
+  片語前綴與原廠 trie 的嚴格超集查詢——純函式換算成剩餘後綴，tooltip 以 `.prompt` 配色呈現；Tab／→ 帶入
+  （字母接上緩衝區、英文節點換整詞、中文 `insertKeys` 後釘選整詞）。字母段按 ↓ 先入格為英文節點，候選窗在既有
+  候選後追加前綴補全，選取即以 B 的 plan／perform 機制換詞。偏好 `AutoCompletionEnabled` 預設關閉。
+  ↓ 清單、就地換詞與字母段入格不受 `AutoCompletionEnabled` 影響（與 ASUS 的英文候選一致），只受混輸、
+  原廠輸入法、非逐字選字、非磁帶等既有條件限制。
+- **外部詞庫**（`LMExternalLexicon.swift`＋`LMInstantiator_ExternalLexiconExtension.swift`＋
+  `LMMgr_ExternalLexicon.swift`）：自有格式的唯讀 SQLite 詞庫，分主層與隱藏層。主層併入
+  `unigramsFor` 與原廠對等參與 DAG 組句，同（鍵鏈, 值）者以既有結果為準；隱藏層不進
+  `unigramsFor`，只由 `generateArrayOfCandidates` 在所有既有候選之後追加。英文詞表作為英文
+  補全的第四層來源，排在內建詞頻表之後。詞頻於轉換時以該層總計數正規化後取對數，下限 −9.4
+  以避開既有哨兵值。載入順序為使用者資料夾優先、App 內建次之，偏好 `ExternalLexiconEnabled`
+  預設開啟。
 - **英文自訂詞條的編輯**：與中文詞條共用同一套機制（`值 key 權重` 格式、key 為
   全小寫字母串），有三種途徑——（1）組字區內標記英文節點（Shift+←/→）後 Enter
   加詞（KV 推導會自動修剪頭尾空白節點；長度有效性對純英文標記以「詞」為單位）；
@@ -246,6 +321,6 @@ LangModelAssembly 對多個子語言模型進行匯整、去重、替換與增�
 
 ## 文件版本與更新紀錄
 
-- 文件版本：1.3
-- 最後更新：2026-05-24T12:00:00+08:00
+- 文件版本：1.5
+- 最後更新：2026-10-13T18:00:00+08:00
 - 適用版本：晚於 vChewing 4.4.7 的版本

@@ -87,7 +87,8 @@ extension InputHandlerProtocol {
     // 記住這次互換的解讀偏好：同一字母序列的下一次輸入直接以偏好解讀呈現。
     let lettersKey = isEnglishSingleNodeKey(candidateKey) ? candidateKey : nodeKey
     currentLM.memorizeInterpretationPreference(
-      lettersKey: lettersKey,
+      keyseq: lettersKey,
+      context: precedingContextText(beforeKeyOffset: gramContext.keyOffset),
       prefersEnglish: isEnglishSingleNodeKey(candidateKey)
     )
     return true
@@ -98,21 +99,9 @@ extension InputHandlerProtocol {
     !key.isEmpty && key.unicodeScalars.allSatisfy { (97 ... 122).contains($0.value) }
   }
 
-  // MARK: Private
-
-  /// 取得游標所在節點的 gram 及其在 key 座標上的起點。
-  private func gramAtActualNodeCursorPosition() -> (gram: Homa.GramInPath, keyOffset: Int)? {
-    let sentence = assembler.assembledSentence
-    guard !sentence.isEmpty else { return nil }
-    guard let regionIndex = sentence.cursorRegionMap[actualNodeCursorPosition],
-          sentence.indices.contains(regionIndex) else { return nil }
-    let keyOffset = sentence[0 ..< regionIndex].map(\.keyArray.count).reduce(0, +)
-    return (sentence[regionIndex], keyOffset)
-  }
-
   /// 英文節點的「注音重解讀」候選：把字母序列以注拼槽試算成單一音節
   /// （毋須聲調鍵，查詢時等同陰平），列出該讀音的中文候選。
-  private func phoneticSwapCandidates(for englishKey: String) -> [CandidateInState] {
+  func phoneticSwapCandidates(for englishKey: String) -> [CandidateInState] {
     var trialComposer = composer
     trialComposer.clear()
     trialComposer.phonabetCombinationCorrectionEnabled = false
@@ -133,6 +122,31 @@ extension InputHandlerProtocol {
     }
   }
 
+  /// 以 trial composer 在執行期反查靜態注音排列的鍵位：
+  /// 對每個注音符號，找出唯一能填入該符號的 QWERTY 按鍵。
+  /// 動態排列（許氏、倚天26 等）的鍵位語義依上下文而變，不支援反查。
+  func reverseMapReadingToKeys(_ reading: String) -> String? {
+    guard !composer.isPinyinMode, !composer.parser.isDynamic else { return nil }
+    var result = ""
+    for phonabet in reading {
+      guard let matchedKey = reverseMapPhonabetToKey(phonabet) else { return nil }
+      result.append(matchedKey)
+    }
+    return result
+  }
+
+  /// 取得游標所在節點的 gram 及其在 key 座標上的起點。
+  func gramAtActualNodeCursorPosition() -> (gram: Homa.GramInPath, keyOffset: Int)? {
+    let sentence = assembler.assembledSentence
+    guard !sentence.isEmpty else { return nil }
+    guard let regionIndex = sentence.cursorRegionMap[actualNodeCursorPosition],
+          sentence.indices.contains(regionIndex) else { return nil }
+    let keyOffset = sentence[0 ..< regionIndex].map(\.keyArray.count).reduce(0, +)
+    return (sentence[regionIndex], keyOffset)
+  }
+
+  // MARK: Private
+
   /// 陰平單讀音節點的「英文原文」候選：以執行期反查鍵位表把讀音還原為
   /// 字母序列，若該序列是已知英文詞（詞頻表或執行期註冊）則列出。
   private func englishSwapCandidates(forReading reading: String) -> [CandidateInState] {
@@ -146,19 +160,6 @@ extension InputHandlerProtocol {
     return currentLM.unigramsFor(keyArray: [letters]).map {
       (keyArray: [letters], value: $0.current)
     }
-  }
-
-  /// 以 trial composer 在執行期反查靜態注音排列的鍵位：
-  /// 對每個注音符號，找出唯一能填入該符號的 QWERTY 按鍵。
-  /// 動態排列（許氏、倚天26 等）的鍵位語義依上下文而變，不支援反查。
-  private func reverseMapReadingToKeys(_ reading: String) -> String? {
-    guard !composer.isPinyinMode, !composer.parser.isDynamic else { return nil }
-    var result = ""
-    for phonabet in reading {
-      guard let matchedKey = reverseMapPhonabetToKey(phonabet) else { return nil }
-      result.append(matchedKey)
-    }
-    return result
   }
 
   private func reverseMapPhonabetToKey(_ phonabet: Character) -> Character? {

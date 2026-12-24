@@ -108,6 +108,15 @@ extension InputHandlerProtocol {
       result.tooltip = mixedAlphanumericalBuffer
       result.tooltipDuration = 0 // 設為 0 使 Tooltip 恆久顯示，直到混打模式結束。
     }
+    /// 替代文字列的被動預覽（依偏好）：游標後方段落有其他解讀時，以 Tooltip 列出並記錄目標。
+    if result.tooltip.isEmpty { decorateWithAlternativesPreview(&result) }
+    /// 自動完成（游標在尾端時）：有建議則以深底小框顯示剩餘後綴；字母緩衝區情境會連同緩衝區一起顯示。
+    /// 只在真正要顯示的狀態才計算：`sansReading` 情形（遞交文字、IMK 的 composedString）
+    /// 從不顯示 tooltip，跳過可省去不必要的 LM 查詢。
+    if !sansReading { decorateWithAutoCompletion(&result) }
+    /// 注音提示框：字母緩衝區非空時，於 tooltip 尾端追加「現在補上聲調會怎麼唸」的注音讀音（規格 §3.14）。
+    /// 與自動完成一樣，`sansReading` 情形從不顯示 tooltip，故略過。
+    if !sansReading { decorateWithSpellingHint(&result) }
     return result
   }
 
@@ -503,6 +512,7 @@ extension InputHandlerProtocol {
     if prefs.mixedAlphanumericalEnabled, !mixedAlphanumericalBuffer.isEmpty {
       composer.clear()
       let asciiText = mixedAlphanumericalBuffer
+      memorizeRawLetterSegmentIfWordLike(asciiText)
       mixedAlphanumericalBuffer.removeAll()
       // 一併 commit 組字區中已組好的中文（若有）。
       let chineseText = committableDisplayText(sansReading: true)
@@ -873,6 +883,15 @@ extension InputHandlerProtocol {
     let state = session.state
     guard state.type == .ofInputting else { return false }
 
+    // 自動完成：游標在尾端且狀態帶建議時，→ 帶入（spec 3.15）；必須先於下方的組音區非空守門。
+    if input.commonKeyModifierFlags.isEmpty, state.data.autoCompletion != nil,
+       assembler.cursor == assembler.length, isAutoCompletionAvailable {
+      // 無論帶入成功與否都要吃掉這個按鍵，避免方向鍵洩漏給客體應用；
+      // 失敗時 acceptAutoCompletion() 內部已經發出 AC-APPLY 錯誤音，這裡不重複發送。
+      acceptAutoCompletion()
+      return true
+    }
+
     if !isComposerOrCalligrapherEmpty {
       errorCallback?("B3BA5257")
       return true
@@ -1192,6 +1211,9 @@ extension InputHandlerProtocol {
   /// - Returns: 告知 IMK「該按鍵是否已經被輸入法攔截處理」。
   func callCandidateState(input: InputSignalProtocol) -> Bool {
     guard let session = session else { return false }
+    // 字母緩衝區按 ↓：先入格為英文節點，再照舊開啟候選窗（英文前綴補全清單）。
+    // 入格失敗（英文詞頻功能關閉）或緩衝區含非字母時不動，交由下方既有守門處理。
+    _ = promoteLetterBufferForCandidateList(input: input)
     var state: State { session.state }
     // 用上下左右鍵呼叫選字窗。
     // 僅憑藉 state.hasComposition 的話，並不能真實把握組字器的狀況。
@@ -1205,6 +1227,12 @@ extension InputHandlerProtocol {
     triggered = triggered || input.isPageDown || input.isPageUp
     triggered = triggered || (input.isTab && prefs.specifyShiftTabKeyBehavior)
     guard notEmpty, noBannedModifiers, triggered else { return false }
+    // 替代文字列：↑（直排為 →，即 isCursorClockRight）優先開啟替代文字列；
+    // 無目標或清單為空時照舊開啟選字窗。
+    if input.isCursorClockRight, let alternatives = generateStateOfAlternatives() {
+      session.switchState(alternatives)
+      return true
+    }
     // 開始決定是否切換至選字狀態。
     let candidateState: State = generateStateOfCandidates()
     _ = candidateState.candidates.isEmpty ? errorCallback?("3572F238") : session

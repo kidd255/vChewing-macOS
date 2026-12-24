@@ -92,11 +92,7 @@ extension IMEStateParsed4Darwin {
     _ converter: ((String) -> String)?
   )
     -> NSAttributedString {
-    AttrStrULStyle.pack(
-      state.displayTextSegments.map {
-        (converter?($0) ?? $0, .single)
-      }
-    )
+    state.data.getAttributedStringNormal(converter)
   }
 
   /// - Remark: Converter 為 nil 時不做追加漢字轉換。
@@ -222,9 +218,11 @@ extension IMEStateData {
     _ converter: ((String) -> String)?
   )
     -> NSAttributedString {
-    IMEStateParsed4Darwin.AttrStrULStyle.pack(
-      displayTextSegments.map {
-        (converter?($0) ?? $0, .single)
+    // 替代文字列的目標段落以粗底線標示（被動預覽與聚焦層皆適用）。
+    let thickIndex = alternativeTarget?.segmentIndex
+    return IMEStateParsed4Darwin.AttrStrULStyle.pack(
+      displayTextSegments.enumerated().map { index, segment in
+        (converter?(segment) ?? segment, index == thickIndex ? .thick : .single)
       }
     )
   }

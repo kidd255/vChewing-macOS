@@ -46,9 +46,12 @@ extension LMAssembly.LMInstantiator {
   }
 
   /// 將英文詞頻資料自記憶體卸除（主要供單元測試使用）。
+  /// 呼叫此函式的測試 suite 必須掛上 `.exclusiveLMGlobalState`
+  /// （見 Tests/LangModelAssemblyTests/_LMGlobalStateExclusiveTrait.swift）。
   public static func disconnectEnglishWordsData() {
     lmEnglishWords.clear()
     runtimeEnglishWordKeyRegistry.removeAll()
+    clearAlternativeLiterals()
     hasAttemptedEnglishWordsDataLoading = false
   }
 
@@ -62,21 +65,15 @@ extension LMAssembly.LMInstantiator {
     guard config.isEnglishWordsEnabled, !config.isCassetteEnabled else { return false }
     let key = asTypedWord.lowercased()
     guard Self.isEligibleEnglishWordKey(key) else { return false }
-    let baseScore = scoreOfEnglishWord(key) ?? -6.0
-    var variants: [String] = [asTypedWord]
-    let capitalized = key.prefix(1).uppercased() + key.dropFirst()
-    [key, capitalized, key.uppercased()].forEach { variant in
-      guard !variants.contains(variant) else { return }
-      variants.append(variant)
-    }
-    // 首位（大小寫如實的原文）權重最高，其餘變體依序遞減。
-    let grams = variants.enumerated().map { theIndex, variant in
-      Homa.Gram(
-        keyArray: [key],
-        value: variant,
-        score: baseScore + (theIndex == 0 ? 0.000_1 : -0.000_1 * Double(theIndex))
-      )
-    }
+    // 執行期的大小寫原文以極小幅度領先學習快取的原形，確保「這次怎麼打就怎麼顯示」。
+    // 這裡只用靜態基礎分數；學習加成統一在 `supplyEnglishWordUnigrams` 內一次性施加，
+    // 避免每次重新註冊（例如每次按空格）都疊加一次加成而造成分數無限上升。
+    let grams = Self.englishVariantGrams(
+      key: key,
+      typedForm: asTypedWord,
+      baseScore: scoreOfEnglishWord(key) ?? -6.0,
+      leadingBonus: 0.000_1
+    )
     Self.lmEnglishWords.temporaryMap[key] = grams
     if !Self.runtimeEnglishWordKeyRegistry.contains(key) {
       Self.runtimeEnglishWordKeyRegistry.append(key)
@@ -103,19 +100,54 @@ extension LMAssembly.LMInstantiator {
     Self.lmPlainBopomofo.valuesFor(key: reading, isCHS: isCHS).contains { $0 != reading }
   }
 
-  /// 查詢給定英文單詞（大小寫不敏感）的詞頻權重（log10 概率）。
+  /// 查詢給定英文單詞（大小寫不敏感）在套件內建詞頻表內的靜態基礎分數（log10 概率）。
   /// 查無此詞、或 `config.isEnglishWordsEnabled` 關閉時回傳 nil。
+  /// 注意：此處刻意排除執行期暫存（`temporaryMap`）的 gram，僅反映靜態詞頻表本身，
+  /// 避免呼叫端把已包含學習加成的執行期分數誤當作基礎分數、造成加成疊加（詳見學習模組）。
+  ///
+  /// 內建詞頻表查無此詞時，再退而查詢外部詞庫的英文詞表（精確比對）：外部詞庫的詞
+  /// 一樣需要有分數可用，供 `isKnownEnglishWord`、`registerRuntimeEnglishWordGrams` 的
+  /// `baseScore` 等呼叫端取用，否則這些只存在於外部詞庫的詞會被當成「查無此詞」
+  /// 一律套用預設的 -6.0，而非它們自己在詞庫裡的實際分數。
   public func scoreOfEnglishWord(_ word: String) -> Double? {
     guard config.isEnglishWordsEnabled else { return nil }
     let key = word.lowercased()
     guard Self.isEligibleEnglishWordKey(key) else { return nil }
-    return Self.lmEnglishWords
-      .unigramsFor(key: key, keyArray: [key])
+    if let staticScore = Self.lmEnglishWords
+      .unigramsFor(key: key, keyArray: [key], includeTemporaryData: false)
       .map(\.probability)
-      .max()
+      .max() {
+      return staticScore
+    }
+    guard isExternalLexiconUsable, let lexicon = Self.externalLexicon else { return nil }
+    return lexicon.englishEntry(exactly: key)?.score
   }
 
   // MARK: Internal
+
+  /// 生成英文詞的大小寫變體 gram：原形、全小寫、首字大寫、全大寫（去重）。
+  /// 首位（原形）得到 `baseScore + leadingBonus`，其餘依序遞減 0.0001。
+  static func englishVariantGrams(
+    key: String,
+    typedForm: String,
+    baseScore: Double,
+    leadingBonus: Double
+  )
+    -> [Homa.Gram] {
+    var variants: [String] = [typedForm]
+    let capitalized = key.prefix(1).uppercased() + key.dropFirst()
+    [key, capitalized, key.uppercased()].forEach { variant in
+      guard !variants.contains(variant) else { return }
+      variants.append(variant)
+    }
+    return variants.enumerated().map { theIndex, variant in
+      Homa.Gram(
+        keyArray: [key],
+        value: variant,
+        score: baseScore + (theIndex == 0 ? leadingBonus : -0.000_1 * Double(theIndex))
+      )
+    }
+  }
 
   /// 是否已嘗試載入英文詞頻資料（無論成敗，每個程序生命週期僅嘗試一次）。
   static var hasAttemptedEnglishWordsDataLoading = false
@@ -154,6 +186,32 @@ extension LMAssembly.LMInstantiator {
     return nil
   }
 
+  /// 解析 App 內建外部詞庫的位置。候選路徑與 `englishWordsResourceURL()` 相同，
+  /// 同樣刻意不使用 `Bundle.module`（理由見上方註解）。
+  public static func externalLexiconBundledURL(fileName: String) -> URL? {
+    let bundleName = "LangModelAssembly_LangModelAssembly"
+    let resourceName = (fileName as NSString).deletingPathExtension
+    let resourceExtension = (fileName as NSString).pathExtension
+    let candidates: [URL?] = [
+      Bundle.main.resourceURL,
+      Bundle(for: _LMABundleFinder.self).resourceURL,
+      Bundle.main.bundleURL,
+      Bundle(for: _LMABundleFinder.self).bundleURL,
+      Bundle.main.bundleURL.deletingLastPathComponent(),
+      Bundle(for: _LMABundleFinder.self).bundleURL.deletingLastPathComponent(),
+    ]
+    for candidate in candidates {
+      guard let bundleURL = candidate?.appendingPathComponent(bundleName + ".bundle"),
+            let bundle = Bundle(url: bundleURL),
+            let resourceURL = bundle.url(
+              forResource: resourceName, withExtension: resourceExtension
+            )
+      else { continue }
+      return resourceURL
+    }
+    return nil
+  }
+
   /// 執行期英文資料世代計數器：每次註冊執行期 gram 時遞增，
   /// 供 `unigramsFor` 的 LRU 快取 fingerprint 使用（跨 LMI 副本失效）。
   nonisolated static let mtxRuntimeEnglishGeneration: NSMutex<Int> = .init(0)
@@ -164,20 +222,52 @@ extension LMAssembly.LMInstantiator {
     !key.isEmpty && key.unicodeScalars.allSatisfy { (97 ... 122).contains($0.value) }
   }
 
-  /// 供 `unigramsFor` 匯流使用的英文詞頻查詢。
+  /// 供 `unigramsFor` 匯流使用的英文詞頻查詢
+  /// （詞頻表、執行期暫存、學習快取、外部詞庫的英文詞表精確匹配）。
   /// 磁帶模式下字母 key 屬於磁帶輸入方案（CIN），英文詞頻查詢必須讓位。
+  ///
+  /// 學習加成統一在此處對「所有」候選 gram（詞頻表、執行期暫存、學習快取、外部詞庫）
+  /// 一次性套用，而非個別烘焙進各自的基礎分數：一來避免 `scoreOfEnglishWord` 把執行期
+  /// 已加成的分數誤當作基礎分數而重複疊加（每次重新註冊就多加一次），二來
+  /// `consolidate(filter:)` 對同名 gram 僅保留「先出現」的一筆、且之後不再按分數排序，
+  /// 若各 gram 各自帶有不同的加成基準，會導致使用者實際打的大小寫形態（如全小寫）被
+  /// 先出現的未加成版本卡住、反而被之後出現、分數更高的其他大小寫變體比下去。統一在
+  /// 最後施加同一份加成，可確保個別 gram 之間的相對分數差（大小寫變體之間的
+  /// leading/trailing bonus）維持不變；外部詞庫那筆併入後同樣套用這份加成，與這裡
+  /// 原本的理由一致——它也是同一批候選裡的一個 gram，沒有理由自成一套加成規則。
   func supplyEnglishWordUnigrams(keyArray: [String]) -> [Homa.Gram] {
     guard config.isEnglishWordsEnabled, !config.isCassetteEnabled else { return [] }
     guard keyArray.count == 1, let key = keyArray.first,
           Self.isEligibleEnglishWordKey(key) else { return [] }
-    return Self.lmEnglishWords.unigramsFor(key: key, keyArray: keyArray)
+    var result = Self.lmEnglishWords.unigramsFor(key: key, keyArray: keyArray)
+    result.append(contentsOf: learnedEnglishWordGrams(for: key))
+    if isExternalLexiconUsable, let lexicon = Self.externalLexicon,
+       let entry = lexicon.englishEntry(exactly: key),
+       !result.map(\.current).contains(entry.word) {
+      result.append(
+        Homa.Gram(keyArray: keyArray, value: entry.word, score: entry.score)
+      )
+    }
+    let bonus = learnedEnglishWordBonus(for: key)
+    guard bonus > 0 else { return result }
+    return result.map {
+      Homa.Gram(keyArray: $0.keyArray, value: $0.current, score: $0.probability + bonus)
+    }
   }
 
-  /// 供 `hasUnigramsForFast` 使用的英文詞頻在庫快查。
+  /// 供 `hasUnigramsForFast` 使用的英文詞頻在庫快查
+  /// （詞頻表、執行期暫存、學習快取、外部詞庫的英文詞表）。
+  ///
+  /// 必須涵蓋外部詞庫：`supplyEnglishWordUnigrams` 已會把外部詞庫的精確匹配詞併入
+  /// `unigramsFor` 的結果，若這裡不查，`hasUnigramsForFast` 對這些詞會回報 false，
+  /// 違反 `LMInstantiator.swift` 上方所述的語義保證（false 必須蘊含 `unigramsFor`
+  /// 為空）。外部詞庫的查詢是單一索引點查，成本可忽略。
   func hasEnglishWordUnigramsFor(keyArray: [String]) -> Bool {
     guard config.isEnglishWordsEnabled, !config.isCassetteEnabled else { return false }
     guard keyArray.count == 1, let key = keyArray.first,
           Self.isEligibleEnglishWordKey(key) else { return false }
-    return Self.lmEnglishWords.hasUnigramsFor(key: key)
+    if Self.lmEnglishWords.hasUnigramsFor(key: key) || hasLearnedEnglishWord(key) { return true }
+    guard isExternalLexiconUsable, let lexicon = Self.externalLexicon else { return false }
+    return lexicon.englishEntry(exactly: key) != nil
   }
 }

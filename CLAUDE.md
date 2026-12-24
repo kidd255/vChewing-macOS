@@ -28,6 +28,7 @@ Guidance for Claude-family coding agents working on the vChewing (唯音) macOS 
 
 - 針對變更的 package 執行 `swift test`；對 Tekkon/Homa 相關改動請補齊邊界案例。
 - 偏好 (PrefMgr) 相關測試需在測試前後還原設定，避免滲漏。
+- `vChewing_LangModelAssembly` 的測試若會載入／卸除／替換 `LMInstantiator` 的靜態狀態（原廠辭典、英文詞頻表、磁帶、學習資料庫），suite 必須宣告為 `@Suite(.serialized, .exclusiveLMGlobalState)`；`.serialized` 只管同一 suite 內的順序，擋不住 Swift Testing 的跨 suite 平行交錯。
 - 若新增可視化或除錯輸出，透過偏好旗標控制，避免影響 Release 組建。
 
 ## Docs to Read First

@@ -18,6 +18,7 @@ public protocol PrefMgrProtocol {
   var deltaOfCalendarYears: Int { get set }
   var mostRecentInputMode: String { get set }
   var useExternalFactoryDict: Bool { get set }
+  var externalLexiconEnabled: Bool { get set }
   var checkUpdateAutomatically: Bool { get set }
   var cassettePath: String { get set }
   var userDataFolderSpecified: String { get set }
@@ -88,6 +89,9 @@ public protocol PrefMgrProtocol {
   var cassetteEnabled: Bool { get set }
   var mixedAlphanumericalEnabled: Bool { get set }
   var englishLexiconDetectionEnabled: Bool { get set }
+  var showAlternativesOnCursorMove: Bool { get set }
+  var autoCompletionEnabled: Bool { get set }
+  var spellingHintEnabled: Bool { get set }
   var symbolInputEnabled: Bool { get set }
   var chineseConversionEnabled: Bool { get set }
   var shiftJISShinjitaiOutputEnabled: Bool { get set }

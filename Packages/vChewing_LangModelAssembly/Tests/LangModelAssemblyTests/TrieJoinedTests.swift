@@ -17,7 +17,7 @@ import TrieKit
 
 // MARK: - TrieJoinedTestSuite
 
-@Suite(.serialized)
+@Suite(.serialized, .exclusiveLMGlobalState)
 struct TrieJoinedTestSuite {}
 
 extension TrieJoinedTestSuite {

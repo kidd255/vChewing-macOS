@@ -99,6 +99,22 @@ extension IMEState {
     return result
   }
 
+  public static func ofAlternatives(
+    candidates: [CandidateInState],
+    displayTextSegments: [String],
+    cursor: Int,
+    target: AlternativeTarget
+  )
+    -> IMEState {
+    var newDisplayTextSegments = displayTextSegments
+    IMEStateParsed4Darwin.hardenVerticalPunctuationsIfNeeded(&newDisplayTextSegments)
+    var result = IMEState(displayTextSegments: newDisplayTextSegments, cursor: cursor)
+    result.type = .ofAlternatives
+    result.data.candidates = candidates
+    result.data.alternativeTarget = target
+    return result
+  }
+
   public static func ofSymbolTable(node: CandidateNode) -> IMEState {
     .init(IMEStateData(), type: .ofSymbolTable, node: node)
   }

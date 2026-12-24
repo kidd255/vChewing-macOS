@@ -46,6 +46,22 @@ public final class MainSputnik4IME {
 
   private static func handleVarArgs() -> Int32? {
     let cmdParameters = CommandLine.arguments.dropFirst(1)
+    // `--import-asus <path> [<path>…]`：可變數量的路徑，故先於固定參數數量的分派處理。
+    if cmdParameters.first?.lowercased() == "--import-asus", cmdParameters.count >= 2 {
+      let urls = cmdParameters.dropFirst().map { URL(fileURLWithPath: $0) }
+      LMAssembly.LMInstantiator.asyncLoadingUserData = false
+      LMMgr.connectCoreDB()
+      LMMgr.initUserLangModels()
+      LMMgr.syncLMPrefs()
+      do {
+        let report = try LMMgr.importAsusSmartInputData(urls: urls)
+        print("[ASUS Import]\n\(report.summaryText)")
+        return report.filesRejected > 0 ? 1 : 0
+      } catch {
+        print(error.localizedDescription)
+        return 1
+      }
+    }
     switch cmdParameters.count {
     case 0: break
     case 1:
@@ -60,6 +76,11 @@ public final class MainSputnik4IME {
         LMMgr.initUserLangModels()
         LMMgr.loadUserPhraseReplacement()
         LMMgr.dumpUserDictDataToJSON(print: true, all: false)
+        return 0
+      case "--dump-pom":
+        LMAssembly.LMInstantiator.asyncLoadingUserData = false
+        LMMgr.initUserLangModels()
+        LMMgr.dumpPOMDataToJSON(print: true)
         return 0
       case "--dump-user-dict-all":
         LMAssembly.LMInstantiator.asyncLoadingUserData = false

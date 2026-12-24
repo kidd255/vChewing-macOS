@@ -8,7 +8,7 @@ import Testing
 @testable import LangModelAssembly
 import LMAssemblyMaterials4Tests
 
-@Suite(.serialized)
+@Suite(.serialized, .exclusiveLMGlobalState)
 struct LMInstantiatorTests {
   @Test
   func testReplaceDataSavesToCorrectStore() {

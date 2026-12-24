@@ -12,7 +12,7 @@ import Testing
 
 @testable import LangModelAssembly
 
-@Suite(.serialized)
+@Suite(.serialized, .exclusiveLMGlobalState)
 struct InputTokenTests {
   @Test
   func testTranslatingTokens_1_TimeZone() throws {

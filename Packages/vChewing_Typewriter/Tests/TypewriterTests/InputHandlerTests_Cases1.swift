@@ -20,6 +20,99 @@ import HomaSharedTestComponents
 // MARK: - 測試案例 Vol 1 (Basic Functions)
 
 extension InputHandlerTests {
+  @Test
+  func testPrefixProtectionDuringContinuousTyping() throws {
+    let handler = try #require(testHandler)
+    let session = try #require(testSession)
+    handler.prefs.useSCPCTypingMode = false
+    handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = false
+    session.resetInputHandler(forceComposerCleanup: true)
+    let grams = extractGrams(from: HomaTests.strLMSampleDataPrefixProtection)
+    for gram in grams {
+      handler.currentLM.insertTemporaryData(unigram: gram, isFiltering: false)
+    }
+    defer { handler.currentLM.clearTemporaryData(isFiltering: false) }
+    // 大千鍵盤。第七個音節使另一個高分詞完整命中，但不能回改開頭的「技工」。
+    typeSentence("ru4ej/ yji4bp6m06au/6")
+    #expect(handler.assembler.length == 6)
+    #expect(session.state.displayedText.hasPrefix("技工"))
+    typeSentence("20 ")
+    #expect(handler.assembler.length == 7)
+    #expect(session.state.displayedText.hasPrefix("技工"))
+    #expect(session.recentCommissions.isEmpty)
+
+    // 漸退記憶可能只帶回末音，實際覆寫範圍卻從先前的「工」開始。
+    handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = true
+    var suggestion = LMAssembly.OverrideSuggestion()
+    suggestion.forceHighScoreOverride = true
+    suggestion.candidates = [(["ㄉㄢ"], "工作人員名單", 0, nil)]
+    suggestion.overrideCursor = 6
+    let previous = handler.assembler.assembledSentence
+    handler.currentLM.lxPerceptor.testInjectedSuggestion = suggestion
+    handler.retrievePOMSuggestions(apply: true)
+    #expect(handler.assembler.assembledSentence == previous)
+  }
+
+  @Test
+  func testPrefixProtectionKeepsManualSelectionInsideWindow() throws {
+    let handler = try #require(testHandler)
+    let session = try #require(testSession)
+    handler.prefs.useSCPCTypingMode = false
+    handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = false
+    session.resetInputHandler(forceComposerCleanup: true)
+    for gram in extractGrams(from: HomaTests.strLMSampleDataPrefixProtection) {
+      handler.currentLM.insertTemporaryData(unigram: gram, isFiltering: false)
+    }
+    defer { handler.currentLM.clearTemporaryData(isFiltering: false) }
+    typeSentence("ru4ej/ ")
+    session.switchState(handler.generateStateOfCandidates())
+    let index = try #require(session.state.candidates.firstIndex { $0.value == "技工" })
+    session.candidatePairSelectionConfirmed(at: index)
+    #expect(handler.assembler.assembledSentence.first?.isExplicit == true)
+
+    // 只有兩個讀音時仍要保護手選詞，且在漸退記憶嘗試拆詞之前攔下建議。
+    handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = true
+    var suggestion = LMAssembly.OverrideSuggestion()
+    suggestion.forceHighScoreOverride = true
+    suggestion.candidates = [(["ㄐㄧˋ"], "既", 0, nil)]
+    suggestion.overrideCursor = 0
+    handler.currentLM.lxPerceptor.testInjectedSuggestion = suggestion
+    handler.retrievePOMSuggestions(apply: true)
+    #expect(handler.assembler.assembledSentence.values == ["技工"])
+    #expect(handler.assembler.assembledSentence.first?.isExplicit == true)
+  }
+
+  /// 使用者回報：「差異是」打完末字後變成「差意識」。
+  @Test
+  func testFormedWordSurvivesNextSyllable() throws {
+    let handler = try #require(testHandler)
+    let session = try #require(testSession)
+    let originalMixed = handler.prefs.mixedAlphanumericalEnabled
+    handler.prefs.useSCPCTypingMode = false
+    handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = false
+    defer {
+      handler.prefs.mixedAlphanumericalEnabled = originalMixed
+      handler.currentLM.clearTemporaryData(isFiltering: false)
+    }
+    let grams: [Homa.Gram] = [
+      .init(keyArray: ["ㄔㄚ"], value: "差", score: -5.147),
+      .init(keyArray: ["ㄧˋ"], value: "亦", score: -5.127),
+      .init(keyArray: ["ㄕˋ"], value: "是", score: -5.009),
+      .init(keyArray: ["ㄔㄚ", "ㄧˋ"], value: "差異", score: -4.079),
+      .init(keyArray: ["ㄧˋ", "ㄕˋ"], value: "意識", score: -3.891),
+    ]
+    for mixed in [false, true] {
+      handler.prefs.mixedAlphanumericalEnabled = mixed
+      session.resetInputHandler(forceComposerCleanup: true)
+      handler.currentLM.clearTemporaryData(isFiltering: false)
+      grams.forEach { handler.currentLM.insertTemporaryData(unigram: $0, isFiltering: false) }
+      typeSentence("t8 u4")
+      #expect(handler.assembler.assembledSentence.values == ["差異"], "mixed=\(mixed)")
+      typeSentence("g4")
+      #expect(handler.assembler.assembledSentence.values == ["差異", "是"], "mixed=\(mixed)")
+    }
+  }
+
   /// 測試基本的打字組句（不是ㄅ半注音）。
   @Test
   func test_IH101_BasicSentenceComposition() throws {

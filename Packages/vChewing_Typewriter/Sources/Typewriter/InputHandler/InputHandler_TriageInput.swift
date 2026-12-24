@@ -16,6 +16,14 @@ extension InputHandlerProtocol {
     guard let session = session else { return false }
     var state: State { session.state }
     currentLM.syncPrefs()
+    // 連續注拼輸入只回改最近六個讀音。切換為逐字選字或磁帶模式時恢復原有行為。
+    assembler.revisableKeyCount = prefs.useSCPCTypingMode || prefs.cassetteEnabled ? nil : 6
+
+    // 逐程式學習範圍：與前景程式同步（syncPrefs 不會動這個欄位）。
+    let appScope = session.clientBundleIdentifier
+    if currentLM.config.currentAppScope != appScope {
+      currentLM.setOptions { $0.currentAppScope = appScope }
+    }
 
     // MARK: - 按鍵碼分診（Triage by KeyCode）
 
@@ -23,7 +31,12 @@ extension InputHandlerProtocol {
       guard let keyCodeType = KeyCode(rawValue: input.keyCode) else { return nil }
       switch keyCodeType {
       case .kEscape: return handleEsc()
-      case .kContextMenu, .kTab: return revolveCandidate(
+      case .kContextMenu, .kTab:
+        // 自動完成開啟時，組字狀態的 Tab（無 Shift）一律帶入自動完成；無建議則錯誤音。
+        if keyCodeType == .kTab, !input.isShiftHeld, isAutoCompletionTabActive {
+          return handleAutoCompletionTab()
+        }
+        return revolveCandidate(
           reverseOrder: input.isShiftHeld,
           softRevolve: prefs.preferredRevolverForceLevel == 2
         )
@@ -145,6 +158,8 @@ extension InputHandlerProtocol {
 
     triageByState: switch state.type {
     case .ofAbortion, .ofCommitting, .ofDeactivated: return false
+    case .ofAlternatives:
+      return handleAlternativesState(input: input)
     case .ofAssociates, .ofCandidates, .ofSymbolTable:
       let result = handleCandidate(input: input)
       guard !result, state.type == .ofAssociates else { return true }
@@ -226,7 +241,10 @@ extension InputHandlerProtocol {
       if handleArabicNumeralInputs(input: input) { return true }
 
       // 標點符號。
-      if let queryStrings = punctuationQueryStrings(input: input) {
+      if let queryStrings = punctuationQueryStrings(
+        input: input,
+        duringComposition: state.hasComposition
+      ) {
         for queryString in queryStrings {
           guard !handlePunctuation(queryString) else { return true }
         }

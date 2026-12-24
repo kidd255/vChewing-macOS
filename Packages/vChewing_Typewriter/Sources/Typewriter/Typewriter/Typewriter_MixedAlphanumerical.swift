@@ -32,10 +32,16 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     }
     // 波浪符號鍵（symbol menu physical key）應交還上層分診流程處理。
     // mixed mode 若此時已有可提交內容，先提交全部內容，再放行按鍵事件。
-    if input.isSymbolMenuPhysicalKey {
+    // 例外：僅按 Shift 且產生半形 ASCII 符號（美式鍵盤的 `~`）時，比照其他 Shift＋符號鍵
+    // 以上檔字元入格（規格 §2.2），交由下方的一般流程處理。
+    let isShiftedSymbolMenuKeyLiteral = input.commonKeyModifierFlags == .shift
+      && input.text.unicodeScalars.count == 1
+      && input.text.unicodeScalars.allSatisfy { $0.isASCII && isPunctCharOrSymbol($0) }
+    if input.isSymbolMenuPhysicalKey, !isShiftedSymbolMenuKeyLiteral {
       if !handler.isConsideredEmptyForNow {
         let chineseText = handler.committableDisplayText(sansReading: true)
         let asciiText = handler.mixedAlphanumericalBuffer
+        handler.memorizeRawLetterSegmentIfWordLike(asciiText)
         handler.composer.clear()
         handler.mixedAlphanumericalBuffer.removeAll()
         session.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
@@ -50,6 +56,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       guard !handler.isConsideredEmptyForNow else { return nil }
       let chineseText = handler.committableDisplayText(sansReading: true)
       let asciiText = handler.mixedAlphanumericalBuffer + " "
+      handler.memorizeRawLetterSegmentIfWordLike(handler.mixedAlphanumericalBuffer)
       handler.composer.clear()
       handler.mixedAlphanumericalBuffer.removeAll()
       session.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
@@ -64,7 +71,10 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         guard buffer.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil else {
           return nil
         }
-        return handler.currentLM.fetchInterpretationPreference(lettersKey: buffer)
+        return handler.currentLM.fetchInterpretationPreference(
+          keyseq: buffer.lowercased(),
+          context: handler.precedingContextText(beforeKeyOffset: handler.assembler.cursor)
+        )
       }()
       // 注意：零覆寫、可組成合法注音的英文詞（如 ai = ㄇㄛ）一律預設注音解讀，
       // 以維護「所有注音讀音皆可輸入」的鐵律；欲以英文輸出時，
@@ -139,6 +149,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
           guard !originalMixedBuffer.isEmpty else { return nil }
           let chineseText = injectedHandler.committableDisplayText(sansReading: true)
           let asciiText = originalMixedBuffer + " "
+          injectedHandler.memorizeRawLetterSegmentIfWordLike(originalMixedBuffer)
           injectedHandler.composer.clear()
           injectedHandler.mixedAlphanumericalBuffer.removeAll()
           injectedSession.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
@@ -146,7 +157,13 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
         }
         handler.mixedAlphanumericalBuffer.removeAll()
         let handled = typewriter.handle(input)
-        if handled == true { return true }
+        if handled == true {
+          // 陰平音節剛入格：套用記住的解讀（鍵序以半形空白結尾）。
+          if handler.applyRememberedAlternativeIfAny(rawKeys: originalMixedBuffer + " ") {
+            session.switchState(handler.generateStateOfInputting())
+          }
+          return true
+        }
         // BPMF 失敗，恢復 buffer 並繼續嘗試 auto-split
         handler.mixedAlphanumericalBuffer = originalMixedBuffer
       }
@@ -207,6 +224,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
           guard !originalMixedBuffer.isEmpty else { return nil }
           let chineseText = injectedHandler.committableDisplayText(sansReading: true)
           let asciiText = originalMixedBuffer + " "
+          injectedHandler.memorizeRawLetterSegmentIfWordLike(originalMixedBuffer)
           injectedHandler.composer.clear()
           injectedHandler.mixedAlphanumericalBuffer.removeAll()
           injectedSession.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
@@ -237,6 +255,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       // commit 已組字的中文（若有）+ ASCII buffer + 空白。
       let chineseText = handler.committableDisplayText(sansReading: true)
       let asciiText = handler.mixedAlphanumericalBuffer + " "
+      handler.memorizeRawLetterSegmentIfWordLike(handler.mixedAlphanumericalBuffer)
       handler.composer.clear()
       handler.mixedAlphanumericalBuffer.removeAll()
       session.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
@@ -296,11 +315,12 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     // 若當前鍵（含修飾鍵）在標點詞庫有可用項，
     // 視為 CJK 標點輸入，優先回到既有標點管線處理。
     // 但若目前鍵位本身就是合法注音鍵，則必須讓注音輸入優先。
-    // 僅 Shift+? 需強制保留 ASCII 語義，不回到 CJK 標點管線。
-    // 其餘 Shift 標點（例如 Shift+` 的 ~）仍需維持既有 CJK 標點查詢能力。
+    // 規格 §2.2：Shift＋其他鍵只產生上檔字元。故僅按 Shift 的主鍵盤符號鍵
+    // （Shift+逗號鍵＝`<`、Shift+`/`＝`?`、Shift+`` ` ``＝`~` 等）一律保留半形 ASCII 語義、
+    // 不回到 CJK 標點管線，也不受半形標點偏好影響；全形標點改由 Ctrl＋標點鍵輸出（§3.13）。
     let punctuationQueryStrings = handler.punctuationQueryStrings(input: input)
-    let isShiftQuestionMark = input.isShiftHeld && ["?", "？"].contains(visibleInputText)
-    let matchesCJKPunctuation = !isShiftQuestionMark && isPunctuationChar
+    let isShiftedASCIISymbol = input.commonKeyModifierFlags == .shift && isASCIIPunctuation
+    let matchesCJKPunctuation = !isShiftedASCIISymbol && isPunctuationChar
       && !isPhoneticKeyRaw && (punctuationQueryStrings?.contains {
         handler.currentLM.hasUnigramsFor(keyArray: [$0])
       } ?? false)
@@ -308,6 +328,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       if !handler.mixedAlphanumericalBuffer.isEmpty {
         let chineseText = handler.committableDisplayText(sansReading: true)
         let asciiText = handler.mixedAlphanumericalBuffer
+        handler.memorizeRawLetterSegmentIfWordLike(asciiText)
         handler.composer.clear()
         handler.mixedAlphanumericalBuffer.removeAll()
         session.switchState(State.ofCommitting(textToCommit: chineseText + asciiText))
@@ -346,13 +367,44 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
 
     let fullInput = handler.mixedAlphanumericalBuffer + inputText
 
+    // 若 fullInput 包含 ASCII 數字或大寫字母，視為非 fully-parser-covered，
+    // 讓 auto-split 有機會拆出 ASCII 前綴與注音後綴。
+    let fullInputHasUppercase = fullInput.range(of: "[A-Z]", options: .regularExpression) != nil
+    let isFullyParserCovered = fullInput.allSatisfy {
+      handler.composer.inputValidityCheck(charStr: $0.description)
+    } && !fullInputHasUppercase
+    let shouldPreferASCIIWordPath = shouldPreferASCIIWordPath(fullInput: fullInput)
+    // 扣除「同一槽位內容完全沒變」的冗餘重複鍵（規格 3.4／8.4）之後的有效鍵位數，
+    // 用來取代下面兩處原本直接採用 fullInput.count 的碼長預算與覆寫檢查，
+    // 讓 jji3／jjji3 這類同音節內重複注音鍵不會被誤判成「ASCII 前綴覆寫」。
+    let effectiveKeyCount = effectiveSyllableKeyCount(fullInput: fullInput)
+
     // 決定處理順序：長後綴優先 auto-split，短後綴優先整段注音。
     // 這可正確區分 aijo6（ai + jo6，後綴 3 碼）與 xu.6（整段 ㄌㄧㄡˊ，後綴 2 碼）。
-    let longSuffixCandidate = bestAutoSplitCandidate(
+    let plainCandidate = bestAutoSplitCandidate(
       fullInput: fullInput,
       requiresWordLikePrefix: false
     )
-    let hasLongSuffix = (longSuffixCandidate?.suffixLength ?? 0) >= 3
+    // 候選前綴若「純粹是同一注音槽的重複鍵」（如 jjji3 的 jj，整段只佔用一個介音槽，
+    // 不帶任何獨立字母語義），代表這其實是同一音節內的冗餘鍵（規格 3.4／8.4），
+    // 不是使用者刻意鍵入的 ASCII 字面前綴；這種候選不能算作「找到了合法的字面
+    // 前綴＋後綴切分」，必須讓下面「整段收斂為單一乾淨音節」優先處理，才能得到
+    // 乾淨的「我」而非殘留 jj 前綴的「jj我」。
+    // 反之若前綴涉及多個不同注音槽（如 aii6 的 ai：一個聲母、一個韻母），代表
+    // 是使用者刻意鍵入的字面前綴，必須保留、優先於整段收斂——這是 Izanami
+    // 全詞庫回歸測試守護的行為：`ai` + `i6`（讀音 ㄛˊ）不得被誤收斂成 `ㄇㄛˊ`
+    // 而吞掉整個 `ai` 前綴。
+    let hasCleanSplitCandidate = plainCandidate.map { !isPrefixPurelyRedundant($0.prefixText) }
+      ?? false
+    let hasLongSuffix = hasCleanSplitCandidate && (plainCandidate?.suffixLength ?? 0) >= 3
+    // 只有在「整段收斂為單一音節」這件事本身依賴冗餘鍵放寬（effectiveKeyCount
+    // 比 fullInput.count 還短）時，才需要额外確認沒有更乾淨的切分候選搶先。
+    // 若沒有任何鍵被判定為冗餘（effectiveKeyCount == fullInput.count），代表這
+    // 條路徑的行為與放寬前完全相同，不該被下面的 hasCleanSplitCandidate 攔下──
+    // 否則會誤傷「2ji6→ㄉㄨㄛˊ」「,x83 →ㄓㄨㄢˇ」這類完全沒有冗餘鍵、只是恰好
+    // 也存在一個較短 auto-split 候選（如 2j+ㄛˊ、,x+ㄢˇ）的正常直接匹配情境，
+    // 這正是 Izanami 全詞庫回歸測試在「無字面前綴」情境下會逐一檢查的行為。
+    let neededRedundantKeyRelaxationForFullMatch = effectiveKeyCount < fullInput.count
 
     if hasLongSuffix {
       if !forceASCIIPunctuationPath, tryAutoSplitASCIIAndPhoneticSuffix(
@@ -372,18 +424,14 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       }
     }
 
-    // 若 fullInput 包含 ASCII 數字或大寫字母，視為非 fully-parser-covered，
-    // 讓 auto-split 有機會拆出 ASCII 前綴與注音後綴。
-    let fullInputHasUppercase = fullInput.range(of: "[A-Z]", options: .regularExpression) != nil
-    let isFullyParserCovered = fullInput.allSatisfy {
-      handler.composer.inputValidityCheck(charStr: $0.description)
-    } && !fullInputHasUppercase
-    let shouldPreferASCIIWordPath = shouldPreferASCIIWordPath(fullInput: fullInput)
-
-    // 僅在 fullInput 不超過單音節最大碼長時才進入 full-phonetic 路徑。
-    // 過長的輸入（如 hello + bopomofo）應跳過此路徑，交由 auto-split 處理。
+    // 優先嘗試「整段收斂為單一乾淨音節」（在扣除冗餘重複鍵之後），但僅在這個
+    // 收斂本身依賴冗餘鍵放寬、且另有「乾淨」auto-split 候選（見上）時才略過，
+    // 避免搶走本該保留字面前綴的切分（aii6 → ai + ㄛˊ）。若整段找不到可提交的
+    // 音節（例如真正的 ASCII 前綴＋注音後綴混輸），以下區塊會直接落空、不做
+    // 任何事，後續的 auto-split 邏輯不受影響。
     if isFullyParserCovered, !forceASCIIPunctuationPath, !shouldPreferASCIIWordPath,
-       fullInput.count <= maxSingleSyllableKeyCount {
+       !(neededRedundantKeyRelaxationForFullMatch && hasCleanSplitCandidate),
+       effectiveKeyCount <= maxSingleSyllableKeyCount {
       var trialComposer = handler.composer
       trialComposer.clear()
       trialComposer.receiveSequence(fullInput, isRomaji: false)
@@ -406,7 +454,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
           trialComposer.vowel.value,
           trialComposer.intonation.value,
         ].filter { !$0.isEmpty }.count
-        let hasNoDestructiveOverwrite = fullInput.count == occupiedSlotCount
+        let hasNoDestructiveOverwrite = effectiveKeyCount == occupiedSlotCount
 
         if trialComposer.hasIntonation() {
           if let readingKey = trialComposer.phonabetKeyForQuery(
@@ -417,7 +465,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
             // 避免將「ASCII 前綴 + 注音後綴」的 mixed 輸入誤吞為單一音節。
             // 同樣地，若鍵位數與實際佔用槽數不一致（destructive overwrite），
             // 也表示前面的 ASCII 前綴被 composer 誤吸收了，應交給 auto-split 處理。
-            if fullInput.count <= maxSingleSyllableKeyCount,
+            if effectiveKeyCount <= maxSingleSyllableKeyCount,
                hasNoDestructiveOverwrite {
               handler.composer = trialComposer
               guard !input.isInvalid, (try? handler.assembler.insertKey(readingKey)) != nil else {
@@ -429,6 +477,9 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
               handler.retrievePOMSuggestions(apply: true)
               handler.composer.clear()
               handler.mixedAlphanumericalBuffer.removeAll()
+
+              // 曾在替代文字列記住此鍵序＋前文的解讀 → 直接套用（參考規格 8.6）。
+              handler.applyRememberedAlternativeIfAny(rawKeys: fullInput)
 
               var inputting = handler.generateStateOfInputting()
               inputting.textToCommit = textToCommit
@@ -472,6 +523,20 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       return true
     }
 
+    // 最後一搏：唯一可用候選的前綴只剩 1 碼英文字母時（如 tji3 找不到字的
+    // ㄔㄨㄛˇ 之後，唯一能查到字的候選是 t + ji3＝ㄨㄛˇ），一般兩碼門檻會讓
+    // 候選整批出局、導致整段回退為純字面（見 8.2「找不到最長的就退回較短的」）。
+    // 僅在標準流程完全找不到候選、即將整段回退為字面之前才放寬到 1 碼，
+    // 不影響一般情況下 2 碼門檻對單一字母誤判（如 a=ㄇ）的既有防呆。
+    if !forceASCIIPunctuationPath, tryAutoSplitASCIIAndPhoneticSuffix(
+      fullInput: fullInput,
+      inputInvalid: input.isInvalid,
+      session: session,
+      allowSingleLetterPrefix: true
+    ) {
+      return true
+    }
+
     handler.composer.clear()
     handler.mixedAlphanumericalBuffer = fullInput
     session.switchState(handler.generateStateOfInputting())
@@ -483,6 +548,11 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
   private struct AutoSplitCandidate {
     let suffixLength: Int
     let prefixText: String
+    /// `prefixText` 扣除「夾在字母段與音節之間、不具字母語義的冗餘標點鍵」
+    /// （規格 3.4／3.13，如大千排列的 `,`＝ㄝ）之後的實際顯示／遞交文字。
+    /// 候選的篩選、去重、排序一律仍以 `prefixText` 為準，只有實際套用候選、
+    /// 產出要顯示或遞交的文字時才改用這個欄位（見 `hello,ji3` → `hello我`）。
+    let effectivePrefixText: String
     let readingKey: String
     let bestProbability: Double
     let prefersDigitLeadingSuffix: Bool
@@ -507,20 +577,28 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     fullInput: String,
     inputInvalid: Bool,
     session: Session,
-    requiresWordLikePrefix: Bool = false
+    requiresWordLikePrefix: Bool = false,
+    allowSingleLetterPrefix: Bool = false
   )
     -> Bool {
     guard fullInput.count > 1 else { return false }
     guard let selectedCandidate = bestAutoSplitCandidate(
       fullInput: fullInput,
-      requiresWordLikePrefix: requiresWordLikePrefix
+      requiresWordLikePrefix: requiresWordLikePrefix,
+      allowSingleLetterPrefix: allowSingleLetterPrefix
     ) else { return false }
-    return applyAutoSplitCandidate(selectedCandidate, inputInvalid: inputInvalid, session: session)
+    return applyAutoSplitCandidate(
+      selectedCandidate,
+      rawSuffix: String(fullInput.suffix(selectedCandidate.suffixLength)),
+      inputInvalid: inputInvalid,
+      session: session
+    )
   }
 
   private func bestAutoSplitCandidate(
     fullInput: String,
-    requiresWordLikePrefix: Bool
+    requiresWordLikePrefix: Bool,
+    allowSingleLetterPrefix: Bool = false
   )
     -> AutoSplitCandidate? {
     // Tekkon 的單一注音音節最多只會佔用 4 個鍵位（聲、介、韻、調）。
@@ -597,6 +675,9 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     // - 若開頭有被阻斷鍵（大寫/聲調數字），最小前綴長度 = 被阻斷段落長度。
     // - 若前綴含有英文字母，最小前綴長度 = 2。這避免單一字母（如 a=ㄇ）被誤認為
     //   ASCII 前綴，同時保留常見雙字母前綴（如 ai）於 mixed 輸入中的 ASCII 語義。
+    //   `allowSingleLetterPrefix` 開啟時放寬為 1：僅供呼叫端在「找不到任何候選、
+    //   即將整段回退為字面」時的最後一搏（見 8.2 最長匹配退回較短匹配的規則），
+    //   一般兩階段搜尋（含 `requiresWordLikePrefix`）仍維持 2 碼門檻不變。
     // - 若前綴僅含數字與符號（皆為大千鍵盤下的合法注音鍵），最小前綴長度 = 1，
     //   使「5k4」等純注音輸入仍可正確以整段注音路徑處理。
     let validCandidates = candidateByReadingKey.values.filter { candidate in
@@ -619,8 +700,20 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       ) != nil
       let hasOnlyDigits = !hasASCIILetter
         && candidate.prefixText.range(of: "[0-9]", options: .regularExpression) != nil
-      let requiredMinLength = hasASCIILetter || hasOnlyDigits ? 2 : 1
-      return candidate.prefixText.count >= requiredMinLength
+      let asciiLetterMinLength = allowSingleLetterPrefix ? 1 : 2
+      let requiredMinLength = hasASCIILetter ? asciiLetterMinLength : (hasOnlyDigits ? 2 : 1)
+      guard candidate.prefixText.count >= requiredMinLength else { return false }
+      // 額外防呆：僅在 allowSingleLetterPrefix 真的把 1 碼字母前綴放行時才需要
+      // 檢查，確認被排除的字母是「乾淨多出的額外注音槽」（8.2 退回較短匹配，
+      // 如 tji3 的 t），而非「被同一注音槽的後續鍵覆寫掉的真實按鍵」（3.12
+      // call3 應整段維持字面，不得被 c + all3＝ㄇㄠˇ 誤轉換）。
+      if allowSingleLetterPrefix, hasASCIILetter, candidate.prefixText.count < 2 {
+        let suffixText = String(fullInput.suffix(candidate.suffixLength))
+        guard prefixCleanlyAddsExtraSlot(
+          prefixText: candidate.prefixText, suffixText: suffixText
+        ) else { return false }
+      }
+      return true
     }
 
     return validCandidates.max(by: {
@@ -777,6 +870,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     return .init(
       suffixLength: suffixLength,
       prefixText: prefixText,
+      effectivePrefixText: effectivePrefixText(forPrefix: prefixText),
       readingKey: readingKey,
       bestProbability: bestProbability,
       prefersDigitLeadingSuffix: isWordLikeASCIIPrefix(prefixText) && suffixStartsWithASCIIDigit,
@@ -785,13 +879,33 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     )
   }
 
+  /// 捨棄夾在字母段與音節之間、不具字母語義的冗餘標點鍵（規格 3.4／3.13）。
+  /// 例：大千排列的 `,`＝ㄝ 具注音語義，`hello,ji3` 的前綴 `hello,` 在此
+  /// 被剔除成 `hello`；純標點或前面沒有字母的前綴則維持原樣不動。
+  private func effectivePrefixText(forPrefix prefixText: String) -> String {
+    guard let lastChar = prefixText.last else { return prefixText }
+    let lastCharStr = lastChar.description
+    let lastCharIsASCIIAlnum = lastCharStr.range(
+      of: "^[A-Za-z0-9]$", options: .regularExpression
+    ) != nil
+    guard !lastCharIsASCIIAlnum, handler.composer.inputValidityCheck(charStr: lastCharStr) else {
+      return prefixText
+    }
+    let remainder = String(prefixText.dropLast())
+    guard remainder.range(of: "[A-Za-z0-9]", options: .regularExpression) != nil else {
+      return prefixText
+    }
+    return remainder
+  }
+
   private func applyAutoSplitCandidate(
     _ selectedCandidate: AutoSplitCandidate,
+    rawSuffix: String,
     inputInvalid: Bool,
     session: Session
   )
     -> Bool {
-    let prefixText = selectedCandidate.prefixText
+    let prefixText = selectedCandidate.effectivePrefixText
 
     // 英文節點入格路徑：ASCII 前綴與注音後綴同存於組字區、
     // 已組字的中文也毋須先行遞交，全句直至使用者遞交。
@@ -804,6 +918,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
       handler.retrievePOMSuggestions(apply: true)
       handler.composer.clear()
       handler.mixedAlphanumericalBuffer.removeAll()
+      handler.applyRememberedAlternativeIfAny(rawKeys: rawSuffix)
 
       var inputting = handler.generateStateOfInputting()
       inputting.textToCommit = overflowText
@@ -834,6 +949,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     handler.retrievePOMSuggestions(apply: true)
     handler.composer.clear()
     handler.mixedAlphanumericalBuffer.removeAll()
+    handler.applyRememberedAlternativeIfAny(rawKeys: rawSuffix)
 
     var inputting = handler.generateStateOfInputting()
     inputting.textToCommit = prefixText + overflowText
@@ -881,6 +997,80 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     return afterOccupiedSlotCount <= beforeOccupiedSlotCount
   }
 
+  /// 計算 fullInput 內「非冗餘」鍵位數：同一注音槽內連續按下、且完全沒有改變
+  /// composer 任何槽值的鍵（如 jji3 的第二個 j：兩次都是 ㄨ），視為規格 3.4／8.4
+  /// 所述的「同一音節內重複的注音鍵」，不計入單音節鍵位長度預算。
+  ///
+  /// 與 `isNonAdvancingSlotConsumption`（只比較槽位「數量」）不同，這裡額外要求
+  /// 槽位「內容」也完全沒變，藉此把「同鍵重複」（冗餘、應丟棄）跟「不同鍵覆寫
+  /// 同一槽位」（如 abcji3 的 a→b→c 依序覆寫聲母槽，屬於 ASCII 前綴被 composer
+  /// 誤吸收的徵兆，仍須保留給 auto-split 處理，見 `abcji3` → `ab火`）區分開來：
+  /// 任何一次「內容真的改變」的覆寫都不會被打折，因此 `effectiveKeyCount ==
+  /// occupiedSlotCount` 這個等式只有在完全沒有發生「內容改變」的覆寫時才成立，
+  /// 語意上嚴格弱於（更寬鬆於）舊有的 `fullInput.count == occupiedSlotCount`。
+  private func effectiveSyllableKeyCount(fullInput: String) -> Int {
+    var trialComposer = handler.composer
+    trialComposer.clear()
+    var redundantKeyCount = 0
+
+    for currentChar in fullInput {
+      let beforeSlots = composerSlotValues(of: trialComposer)
+      trialComposer.receiveKey(fromString: currentChar.description)
+      let afterSlots = composerSlotValues(of: trialComposer)
+      let beforeOccupiedCount = beforeSlots.filter { !$0.isEmpty }.count
+      if beforeOccupiedCount > 0, beforeSlots == afterSlots {
+        redundantKeyCount += 1
+      }
+    }
+
+    return fullInput.count - redundantKeyCount
+  }
+
+  /// 前綴是否「純粹是同一注音槽的重複鍵」：整段前綴收斂後只佔用一個注音槽、
+  /// 且長度 >= 2（如 `jjji3` 的候選前綴 `jj`：兩個鍵都只是同一個介音 ㄨ）。
+  ///
+  /// 這種前綴不具備獨立的字面語義，其實是同一音節內的冗餘鍵（規格 3.4／8.4），
+  /// 不該被 auto-split 誤認成使用者刻意鍵入的 ASCII 字面前綴。真正的字面前綴
+  /// （如 `aii6` 的 `ai`：一個聲母 ㄇ、一個韻母 ㄛ，佔用兩個不同注音槽）必須保留、
+  /// 不受「整段收斂為單一乾淨音節」規則影響，這是 Izanami 全詞庫回歸測試
+  /// （`test_IH400_MixedAlnumKanjiInputTest_Izanami`）所驗證、涵蓋全詞庫讀音的行為。
+  private func isPrefixPurelyRedundant(_ prefixText: String) -> Bool {
+    guard prefixText.count >= 2 else { return false }
+    var trialComposer = handler.composer
+    trialComposer.clear()
+    trialComposer.receiveSequence(prefixText, isRomaji: false)
+    let occupiedSlotCount = composerSlotValues(of: trialComposer).filter { !$0.isEmpty }.count
+    return occupiedSlotCount == 1
+  }
+
+  /// 檢查「將 prefixText 併入 suffixText 前方」是否會在 composer 內產生任何
+  /// 內容真的改變的覆寫（真正的 destructive overwrite，而非同值重複的冗餘鍵）。
+  ///
+  /// 只有在完全不會發生這種覆寫時，才代表 prefixText 是「乾淨地多出一個額外
+  /// 注音槽」（如 `tji3` 的 `t` 補上一個原本沒有的聲母槽，讓 ㄨㄛˇ 變成查無
+  /// 此字的 ㄔㄨㄛˇ），屬於 8.2「找不到最長的就退回較短的」規則的合法退回對象；
+  /// 反之若 prefixText 的內容會被 suffixText 的某個鍵覆寫掉（如 `call3` 的
+  /// `c` 被 `a` 覆寫成同一個聲母槽的不同值 ㄏ→ㄇ），代表這個「較短匹配」只是
+  /// 把一次真正的按鍵覆寫藏起來，不屬於 8.2 描述的情境——`call3` 依規格 3.12
+  /// 應整段維持字面，不得被 1 碼前綴的最後一搏規則誤轉換。
+  private func prefixCleanlyAddsExtraSlot(prefixText: String, suffixText: String) -> Bool {
+    var trialComposer = handler.composer
+    trialComposer.clear()
+    for currentChar in prefixText + suffixText {
+      // Space handler 會以「buffer + " "」呼叫 auto-split；空白本身不進 composer。
+      guard currentChar != " " else { continue }
+      let beforeSlots = composerSlotValues(of: trialComposer)
+      trialComposer.receiveKey(fromString: currentChar.description)
+      let afterSlots = composerSlotValues(of: trialComposer)
+      let beforeOccupiedCount = beforeSlots.filter { !$0.isEmpty }.count
+      let afterOccupiedCount = afterSlots.filter { !$0.isEmpty }.count
+      if beforeOccupiedCount > 0, afterOccupiedCount <= beforeOccupiedCount, beforeSlots != afterSlots {
+        return false // 偵測到內容真的改變的覆寫。
+      }
+    }
+    return true
+  }
+
   private func resolveVisibleInputText(_ input: some InputSignalProtocol) -> String {
     let transformedInputText = input.text.applyingTransformFW2HW(reverse: false)
     guard input.isShiftHeld else { return transformedInputText }
@@ -925,6 +1115,7 @@ public struct MixedAlphanumericalTypewriter<Handler: InputHandlerProtocol>: Type
     guard !text.isEmpty else { return false }
 
     let pendingText = handler.committableDisplayText(sansReading: true) + handler.mixedAlphanumericalBuffer
+    handler.memorizeRawLetterSegmentIfWordLike(handler.mixedAlphanumericalBuffer)
     handler.composer.clear()
     handler.mixedAlphanumericalBuffer.removeAll()
 

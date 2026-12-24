@@ -3,6 +3,21 @@
 // This code is released under the SPDX-License-Identifier: `BSD-3-Clause`.
 
 public enum HomaTests {
+  /// 第七個讀音讓「工作人員名單」跨過先前「技工」的詞界。
+  public static let strLMSampleDataPrefixProtection = """
+  ji4 既 -5
+  ji4 技 -6
+  ji4 濟 -7
+  gong1 工 -5
+  ji4-gong1 技工 -1
+  zuo4 作 -5
+  ren2 人 -5
+  yuan2 員 -5
+  ming2 名 -5
+  dan1 單 -5
+  gong1-zuo4-ren2-yuan2-ming2-dan1 工作人員名單 -1
+  """
+
   public static let strLMStressData = """
   sheng1-sheng1 聲聲 -5.506
   sheng1 聲 -5.246

@@ -22,7 +22,7 @@ private let expectedReverseLookupResults: [String] = [
 
 // MARK: - LMInstantiatorTextMapTests
 
-@Suite(.serialized)
+@Suite(.serialized, .exclusiveLMGlobalState)
 struct LMInstantiatorTextMapTests {
   // MARK: Internal
 
