@@ -132,18 +132,136 @@ struct HomaTestsPrefixProtection {
     #expect(assembler.assembledSentence.allSatisfy { !$0.isExplicit })
   }
 
-  @Test("[Homa] A formed word still yields to a clearly better path")
-  func splitFormedWordOnClearWin() throws {
-    // 「議事」領先超過門檻，仍應自動修正。
+  @Test("[Homa] Only manual selection may split a fixed word")
+  func protectFormedWordOnClearWin() throws {
     let assembler = try typeWordSplitSample(extraData: "yi4-shi4 議事 -2.5")
+    #expect(assembler.assembledSentence.values == ["差異", "是"])
+    #expect(assembler.protectedKeyCount == 2)
+    try assembler.overrideCandidate(
+      .init(keyArray: ["yi4", "shi4"], value: "議事"), at: 2, isExplicitlyOverridden: true
+    )
     #expect(assembler.assembledSentence.values == ["差", "議事"])
+    try assembler.insertKey("shi4")
+    #expect(assembler.assembledSentence.values == ["差", "議事", "是"])
+    #expect(assembler.assembledSentence[1].isExplicit)
   }
 
   @Test("[Homa] A formed word can still grow into a longer word")
   func growFormedWord() throws {
-    // 長詞只比「差異＋是」高一點點，但沒有拆開「差異」，故不設門檻。
-    let assembler = try typeWordSplitSample(extraData: "cha1-yi4-shi4 差異式 -9.0")
+    // 即使分數較低，完整匹配且沿用既有文字也應直接延伸。
+    let assembler = try typeWordSplitSample(extraData: "cha1-yi4-shi4 差異式 -12.0")
     #expect(assembler.assembledSentence.values == ["差異式"])
+    #expect(assembler.protectedKeyCount == 3)
+    let longer = try typeWordSplitSample(extraData: "xing4 性 -3\ncha1-yi4-xing4 差異性 -12")
+    try longer.dropKey(direction: .rear)
+    try longer.insertKey("xing4")
+    #expect(longer.assembledSentence.values == ["差異性"])
+  }
+
+  @Test("[Homa] Exact phrase cannot change existing text or consume a manual selection")
+  func exactMatchBoundaries() throws {
+    let assembler = try typeWordSplitSample(extraData: "cha1-yi4-shi4 差意識 100")
+    #expect(assembler.assembledSentence.values == ["差異", "是"])
+    let manual = try typeWordSplitSample(extraData: "cha1-yi4-shi4 差異式 100")
+    try manual.dropKey(direction: .rear)
+    try manual.overrideCandidate(
+      .init(keyArray: ["cha1", "yi4"], value: "差異"), at: 1, isExplicitlyOverridden: true
+    )
+    try manual.insertKey("shi4")
+    #expect(manual.assembledSentence.values == ["差異", "是"])
+    #expect(manual.assembledSentence.first?.isExplicit == true)
+  }
+
+  @Test("[Homa] Exact matches bypass scoring but partial readings still compete")
+  func matchAllReadings() throws {
+    let assembler = Homa.Assembler { keys in
+      if keys.count == 1 {
+        return [.init(keyArray: [keys[0].first], current: "字", probability: -1)]
+      }
+      return [.init(keyArray: ["ㄔㄚ", "ㄧˋ"], current: "差異", probability: -12)]
+    }
+    assembler.revisableKeyCount = 6
+    try assembler.insertKey("ㄔ")
+    try assembler.insertKey("ㄧˋ")
+    #expect(assembler.assembledSentence.values == ["字", "字"])
+    assembler.clear()
+    try assembler.insertKey("ㄔㄚ")
+    try assembler.insertKey(["ㄧ", "ㄧˋ"])
+    #expect(assembler.assembledSentence.values == ["差異"])
+    #expect(assembler.actualKeys == ["ㄔㄚ", "ㄧˋ"])
+  }
+
+  @Test("[Homa] Exact matches respect forced single-character choices")
+  func forcedSingle() throws {
+    let lm = TestLM(rawData: "shi4 是 -1\nshi4 世 -3\nde5 的 -1\nshi4-de5 是的 -1")
+    let assembler = Homa.Assembler(gramQuerier: { lm.queryGrams($0) })
+    assembler.revisableKeyCount = 6
+    try assembler.insertKey("shi4")
+    try assembler.overrideCandidate(.init(keyArray: ["shi4"], value: "世"), at: 0, type: .withSpecified)
+    try assembler.insertKey("de5")
+    #expect(assembler.assembledSentence.values == ["世", "的"])
+    #expect(assembler.assembledSentence.allSatisfy { !$0.isExplicit })
+  }
+
+  @Test("[Homa] Segmentation breaks ties by multi-syllable usage, then by word count")
+  func selectionBreaksTies() throws {
+    func makeSentence(count: Int, splitScore: Double) throws -> [String] {
+      let assembler = Homa.Assembler { keys in
+        let readings = keys.map(\.first)
+        if readings.count == 1 {
+          return [.init(keyArray: readings, current: "字", probability: -1)]
+        }
+        if readings == ["a", "b", "c"] {
+          return [.init(keyArray: readings, current: "甲乙丙", probability: -3)]
+        }
+        if readings == ["b", "c"] {
+          return [.init(
+            keyArray: readings, current: "乙丙", probability: -1.99,
+            selection: .init(count: count, segmentScore: splitScore)
+          )]
+        }
+        return []
+      }
+      assembler.revisableKeyCount = 6
+      try assembler.insertKeys(["a", "b", "c", "d"].map { Homa.PossibleKey.singleKey($0) })
+      return assembler.assembledSentence.values
+    }
+    #expect(try makeSentence(count: 0, splitScore: -2) == ["甲乙丙", "字"])
+    #expect(try makeSentence(count: 3, splitScore: -2) == ["字", "乙丙", "字"])
+    #expect(try makeSentence(count: 99, splitScore: -3) == ["甲乙丙", "字"])
+  }
+
+  @Test("[Homa] A completion cannot displace an exact match for the active readings")
+  func exactMatchAfterCompletion() throws {
+    let assembler = Homa.Assembler { keys in
+      if keys.count == 1 {
+        return [.init(keyArray: [keys[0].first], current: "字", probability: -1)]
+      }
+      return [
+        .init(keyArray: ["ㄔㄚ", "ㄧㄣ"], current: "插音", probability: -1),
+        .init(keyArray: ["ㄔㄚ", "ㄧ"], current: "差一", probability: -12),
+      ]
+    }
+    assembler.revisableKeyCount = 6
+    try assembler.insertKeys([.singleKey("ㄔㄚ"), .singleKey("ㄧ")])
+    #expect(assembler.assembledSentence.values == ["差一"])
+    #expect(assembler.segments[0][2]?.currentGram?.current == "差一")
+    #expect(assembler.segments[0][2]?.isOverridden == false)
+  }
+
+  @Test("[Homa] A failed batch keeps the previous composition and a long batch covers every key")
+  func insertBatchTransaction() throws {
+    let assembler = makeAssembler()
+    try assembler.insertKeys([.singleKey("ji4"), .singleKey("gong1")])
+    #expect(throws: Homa.Exception.self) {
+      try assembler.insertKeys([.singleKey("zuo4"), .singleKey("invalid")])
+    }
+    #expect(assembler.assembledSentence.values == ["技工"])
+    #expect(assembler.length == 2)
+    #expect(assembler.cursor == 2)
+    let batch = Array(repeating: "ren2", count: assembler.maxSegLength * 3)
+    try assembler.insertKeys(batch.map { .singleKey($0) })
+    #expect(assembler.actualKeys == ["ji4", "gong1"] + batch)
   }
 
   @Test("[Homa] Unrestricted assemblers keep the plain scoring")

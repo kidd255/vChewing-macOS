@@ -37,6 +37,7 @@ extension Homa {
     public init(from target: Assembler) {
       self.config = target.config.hardCopy
       self.revisableKeyCount = target.revisableKeyCount
+      self.appendBoundary = target.appendBoundary
       self.gramQuerier = target.gramQuerier
       self.gramAvailabilityChecker = target.gramAvailabilityChecker
       self.perceptor = target.perceptor
@@ -60,6 +61,8 @@ extension Homa {
     public var perceptor: BehaviorPerceptor?
     /// 自動組句時允許回改的尾端讀音數。預設不限制，以保留一般斷詞用途。
     public var revisableKeyCount: Int?
+    /// 尾端新讀音加入時已經固定的範圍。該次的文脈建議仍可參與新詞選擇。
+    internal var appendBoundary: Int?
     /// 組態設定。
     public private(set) var config = Config()
 
@@ -150,6 +153,7 @@ extension Homa {
     /// 最近一次的組句結果陣列也會被清空。游標跳轉換算表也會被清空。
     public func clear() {
       config.clear()
+      appendBoundary = nil
       gramQueryCache.removeAll(keepingCapacity: true)
       gramQueryCacheOrder.removeAll(keepingCapacity: true)
     }
@@ -173,10 +177,10 @@ extension Homa {
       guard !givenKeys.isEmpty, givenKeys.allSatisfy(\.isValid) else {
         throw Homa.Exception.givenKeyIsEmpty
       }
-      let gridBackup = segments
+      let gridBackup = config
       var keyExistenceChecked = [GramQueryCacheKey: Bool]()
       var warmupQueryBuffer = [GramQueryCacheKey: [Homa.Gram]]()
-      for (cursorAdvancedPosition, possibleKey) in givenKeys.enumerated() {
+      for possibleKey in givenKeys {
         let altValues = possibleKey.allValues
         let cacheKey = GramQueryCacheKey(altValues.map { PossibleKey.singleKey($0) })
         if !(keyExistenceChecked[cacheKey] ?? false) {
@@ -193,6 +197,8 @@ extension Homa {
           }
           keyExistenceChecked[cacheKey] = true
         }
+      }
+      for (cursorAdvancedPosition, possibleKey) in givenKeys.enumerated() {
         keys.insert(possibleKey, at: cursor + cursorAdvancedPosition)
         resizeGrid(at: cursor + cursorAdvancedPosition, do: .expand)
       }
@@ -200,8 +206,7 @@ extension Homa {
         // 游標尚未前移，批次插入的讀音也要計入可回改的範圍。
         try assignNodes(updateExisting: false, windowEnd: cursor + givenKeys.count)
       } catch {
-        // 防呆：若 assignNodes() 失敗，恢復被搞壞的 segments。
-        segments = gridBackup
+        config = gridBackup
         throw error
       }
       cursor += givenKeys.count // 游標必須得在執行 assignNodes() 之後才可以變動。
@@ -365,7 +370,7 @@ extension Homa {
         rangeOfPositions = segments.indices
       } else {
         let lowerbound = Swift.max(0, cursor - maxSegLength)
-        let upperbound = Swift.min(cursor + maxSegLength, keys.count)
+        let upperbound = Swift.min(windowEnd + maxSegLength, keys.count)
         rangeOfPositions = lowerbound ..< upperbound
       }
       // 若掃描半徑 > 4 且範圍內有複合讀音鍵，動態縮減 maxSegLength 以避免笛卡爾積爆炸。
@@ -384,11 +389,11 @@ extension Homa {
         let rangeOfLengths = 1 ... min(maxSegLength, rangeOfPositions.upperBound - position)
         rangeOfLengths.forEach { theLength in
           guard position + theLength <= keys.count, position >= 0 else { return }
+          if !updateExisting, segments[position][theLength] != nil { return }
           let alternativesSlice = keys[position ..< (position + theLength)]
           let queriedGrams = queryGramsForAlternatives(alternativesSlice, cache: &queryBuffer)
           if (0 ..< segments.count).contains(position),
              let theNode = segments[position][theLength] {
-            if !updateExisting { return }
             // 自動銷毀無效的節點。
             if queriedGrams.isEmpty {
               if theNode.keyArray.count == 1 { return }
@@ -409,7 +414,9 @@ extension Homa {
       queryBuffer.removeAll() // 手動清理，免得 ARC 拖時間。
       guard nodesChangedCounter != 0 else { throw Homa.Exception.noNodesAssigned }
       // 詞庫更新須讓整句反映新資料，插入或刪除只沿用編輯點之前的內容。
-      assemble(unchangedThrough: updateExisting ? 0 : cursor, windowEnd: windowEnd)
+      let appending = !updateExisting && windowEnd == length && cursor < length
+        && assembledSentence.totalKeyCount == cursor
+      assemble(unchangedThrough: updateExisting ? 0 : cursor, windowEnd: windowEnd, appending: appending)
     }
 
     /// 生成所有節點的覆寫狀態鏡照。

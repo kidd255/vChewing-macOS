@@ -60,24 +60,27 @@ extension LMAssembly {
 
     /// 精確鍵鏈查詢。
     public func unigrams(keyChain: String, keyArray: [String], tier: Tier) -> [Homa.Gram] {
+      unigrams(readings: [(keyChain, keyArray)], tier: tier)
+    }
+
+    /// 複合讀音在同一個佇列工作內共用預備陳述式，保留實際命中的讀音供選字學習。
+    func unigrams(readings: [(String, [String])], tier: Tier) -> [Homa.Gram] {
       queue.sync {
+        let sql = "SELECT value, score FROM zhuyin_entries WHERE reading_key = ? AND tier = ?;"
+        var prepared: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &prepared, nil) == SQLITE_OK, let statement = prepared else { return [] }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int(statement, 2, Int32(tier.rawValue))
         var result: [Homa.Gram] = []
-        Self.forEachRow(
-          db: db,
-          sql: "SELECT value, score FROM zhuyin_entries WHERE reading_key = ? AND tier = ?;",
-          bind: { statement in
-            sqlite3_bind_text(statement, 1, keyChain, -1, Self.transient)
-            sqlite3_bind_int(statement, 2, Int32(tier.rawValue))
+        for (keyChain, keyArray) in readings {
+          sqlite3_reset(statement)
+          guard sqlite3_bind_text(statement, 1, keyChain, -1, Self.transient) == SQLITE_OK else { continue }
+          while sqlite3_step(statement) == SQLITE_ROW {
+            guard let rawValue = sqlite3_column_text(statement, 0) else { continue }
+            result.append(Homa.Gram(
+              keyArray: keyArray, value: String(cString: rawValue), score: sqlite3_column_double(statement, 1)
+            ))
           }
-        ) { statement in
-          guard let rawValue = sqlite3_column_text(statement, 0) else { return }
-          result.append(
-            Homa.Gram(
-              keyArray: keyArray,
-              value: String(cString: rawValue),
-              score: sqlite3_column_double(statement, 1)
-            )
-          )
         }
         return result
       }

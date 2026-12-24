@@ -235,6 +235,38 @@ struct LMExternalLexiconTests {
     #expect(instance.hiddenExternalUnigramsFor(keyArray: keyArray).isEmpty)
   }
 
+  /// 倚天補字只有保底分數。原廠未收的常用字也要採用外接詞庫實際的分數。
+  @Test
+  func testFallbackCharactersKeepExternalFrequency() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    LM.connectToTestFactoryDictionary(textMapData: LMATestsData.textMapTestCoreLMData)
+    let fixture = try Self.makeFixture(zhuyin: [
+      (readingKey: "ㄕˋ", value: "是", score: -2, tier: .main),
+      (readingKey: "ㄕˋ", value: "昰", score: -7, tier: .main),
+      (readingKey: "ㄔㄚ-ㄧˋ", value: "差異", score: -4, tier: .main),
+    ], english: [])
+    defer {
+      LM.unloadExternalLexicon()
+      fixture.cleanup()
+    }
+    try #require(LM.loadExternalLexicon(path: fixture.path, expectedMode: "imeModeCHT"))
+    for supply in [false, true] {
+      let instance = LM().setOptions {
+        $0.isExternalLexiconEnabled = true
+        $0.alwaysSupplyETenDOSUnigrams = supply
+      }
+      let candidates = instance.unigramsFor(keyArray: ["ㄕˋ"])
+      #expect(candidates.first?.current == "是")
+      #expect(candidates.filter { $0.current == "是" }.map(\.probability) == [-2])
+      let shi = instance.unigramsFor(keyArray: [.multipleKeys(["ㄕ", "ㄕˋ"])], partiallyMatch: false)
+      #expect(shi.first { $0.current == "是" }?.keyArray == ["ㄕˋ"])
+      #expect(shi.first { $0.current == "是" }?.probability == -2)
+      let alternatives: [Homa.PossibleKey] = [.singleKey("ㄔㄚ"), .multipleKeys(["ㄧ", "ㄧˋ"])]
+      let words = instance.unigramsFor(keyArray: alternatives, partiallyMatch: false)
+      #expect(words.first { $0.current == "差異" }?.keyArray == ["ㄔㄚ", "ㄧˋ"])
+    }
+  }
+
   /// 外部詞庫與既有結果（原廠核心辭典、使用者片語）同（鍵鏈, 值）時，只保留既有那筆、
   /// 且存活下來的分數必須是既有結果自己的分數，而非外部詞庫給的分數——外部詞庫那筆
   /// （含其分數）必須被整個捨棄。規格 5.1 明確把使用者片語也算進「既有結果」之列。

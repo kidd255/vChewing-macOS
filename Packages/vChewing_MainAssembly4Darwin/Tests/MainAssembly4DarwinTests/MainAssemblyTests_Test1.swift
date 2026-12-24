@@ -265,15 +265,15 @@ extension MainAssemblyTests {
   func test101_InputHandler_BasicSentenceComposition() throws {
     testHandler.prefs.useSCPCTypingMode = false
     clearTestPOM()
-    vCTestLog("測試組句：幽蝶能留一縷芳，但這裡暫時先期待失敗結果「優跌能留意旅方」")
+    vCTestLog("測試組句：保留「能留」，後續讀音仍可組成「一縷」。")
     testSession.resetInputHandler(forceComposerCleanup: true)
     typeSentenceOrCandidates("u. 2u,6s/6xu.6u4xm3z; ")
     let resultText1 = testSession.state.displayedText
     vCTestLog("- // 組字結果：\(resultText1)")
-    #expect(resultText1 == "優跌能留意旅方")
+    #expect(resultText1 == "優跌能留一縷方")
     guard let crlfEvent = dataEnterReturn.asEvent else { return }
     #expect(testHandler.triageInput(event: crlfEvent))
-    #expect(testClient.toString() == "優跌能留意旅方")
+    #expect(testClient.toString() == "優跌能留一縷方")
   }
 
   /// 測試基本的逐字選字（ㄅ半注音）。
@@ -315,7 +315,7 @@ extension MainAssemblyTests {
 
     // Testing Inline Candidate Revolver.
 
-    vCTestLog("測試就地輪替候選字：優跌能留意旅方 -> 幽蝶能留一縷芳")
+    vCTestLog("測試就地輪替候選字：優跌能留一縷方 -> 幽蝶能留一縷芳")
     let eventDataChain: [NSEvent.KeyEventData] = [
       dataArrowHome, dataArrowRight, dataTab, dataTab,
       dataArrowRight, dataTab, dataArrowRight, dataArrowRight,
@@ -345,7 +345,7 @@ extension MainAssemblyTests {
 
     // Testing Manual Candidate Selection, POM Observation, and Post-Candidate-Selection Cursor Jumping.
 
-    vCTestLog("測試選字窗選字：優跌能留意旅方 -> 幽蝶能留一縷芳")
+    vCTestLog("測試選字窗選字：優跌能留一縷方 -> 幽蝶能留一縷芳")
     vCTestLog("Pref=1 nodes prior to candidate selection: \(testHandler.assembler.assembledSentence.values)")
     vCTestLog(
       "Pref=1 cursor prior to candidate selection: \(testHandler.assembler.cursor)/length: \(testHandler.assembler.length)"
@@ -370,9 +370,10 @@ extension MainAssemblyTests {
     #expect(testHandler.assembler.cursor == 2)
     #expect(testSession.state.displayedText == "幽跌能留一縷芳")
     testSession.switchState(testHandler.generateStateOfCandidates())
-    testSession.candidatePairSelectionConfirmed(at: 1) // 「蝶」
+    let butterflyIndex = try #require(testSession.state.candidates.firstIndex { $0.value == "蝶" })
+    testSession.candidatePairSelectionConfirmed(at: butterflyIndex)
     #expect(testSession.state.displayedText == "幽蝶能留一縷芳")
-    #expect(testHandler.assembler.cursor == 3)
+    #expect(testHandler.assembler.cursor == 4) // 跳到下一個完整節點「能留」的末端。
 
     // Continuing POM Tests (in the Current Context).
 

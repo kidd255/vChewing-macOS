@@ -8,6 +8,17 @@ extension Homa {
   /// 進階組字引擎專屬的語法單位類型，支援單元語法與雙元語法結構。
   /// - Remark: 進階組字引擎所運用的雙元語法資料 `previous` 不包含讀音資訊。
   public struct Gram: Codable, CustomStringConvertible, Equatable, Sendable, Hashable {
+    /// 選字排序的微量加分不參與斷詞。保留原本的區間分數及實際手選次數。
+    public struct Selection: Codable, Hashable, Sendable {
+      public init(count: Int, segmentScore: Double) {
+        self.count = count
+        self.segmentScore = segmentScore
+      }
+
+      public let count: Int
+      public let segmentScore: Double
+    }
+
     // MARK: Lifecycle
 
     public init(_ rawTuple: GramRAW, backoff: Double = 0, id: FIUUID = .init()) {
@@ -20,6 +31,7 @@ extension Homa {
         self.previous = nil
       }
       self.probability = rawTuple.probability
+      self.selection = nil
       self.backoff = backoff
     }
 
@@ -28,6 +40,7 @@ extension Homa {
       current: String,
       previous: String? = nil,
       probability: Double = 0,
+      selection: Selection? = nil,
       backoff: Double = 0,
       id: FIUUID = .init()
     ) {
@@ -40,6 +53,7 @@ extension Homa {
       }
       self.current = current
       self.probability = probability
+      self.selection = selection
       self.backoff = backoff
     }
 
@@ -49,6 +63,7 @@ extension Homa {
       self.current = try container.decode(String.self, forKey: .current)
       self.previous = try container.decodeIfPresent(String.self, forKey: .previous)
       self.probability = try container.decode(Double.self, forKey: .probability)
+      self.selection = try container.decodeIfPresent(Selection.self, forKey: .selection)
       self.backoff = try container.decode(Double.self, forKey: .backoff)
       self.id = .init()
     }
@@ -61,6 +76,7 @@ extension Homa {
     public let current: String
     public let previous: String?
     public let probability: Double
+    public let selection: Selection?
     public let backoff: Double // 最大單元圖機率
 
     public var isUnigram: Bool { previous == nil }
@@ -100,6 +116,7 @@ extension Homa {
         lhs.current == rhs.current &&
         lhs.previous == rhs.previous &&
         lhs.probability == rhs.probability &&
+        lhs.selection == rhs.selection &&
         lhs.backoff == rhs.backoff
     }
 
@@ -116,6 +133,7 @@ extension Homa {
       hasher.combine(current)
       hasher.combine(previous)
       hasher.combine(probability)
+      hasher.combine(selection)
       hasher.combine(backoff)
     }
 
@@ -125,6 +143,7 @@ extension Homa {
       try container.encode(current, forKey: .current)
       try container.encodeIfPresent(previous, forKey: .previous)
       try container.encode(probability, forKey: .probability)
+      try container.encodeIfPresent(selection, forKey: .selection)
       try container.encode(backoff, forKey: .backoff)
     }
 
@@ -135,6 +154,7 @@ extension Homa {
       case current = "curr"
       case previous = "prev"
       case probability = "prob"
+      case selection
       case backoff = "bkof"
     }
   }

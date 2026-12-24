@@ -368,7 +368,11 @@ extension InputHandlerProtocol {
       errorCallback?("ALT-APPLY")
       return false
     }
-    if learn { plan.replacements.forEach { noteManualPhraseSelection(keyArray: [$0.key], value: $0.value) } }
+    if learn {
+      for (index, replacement) in plan.replacements.enumerated() {
+        noteManualPhraseSelection(keyArray: [replacement.key], value: replacement.value, at: plan.keyOffset + index)
+      }
+    }
     let segmentEnd = plan.keyOffset + plan.replacements.count
     let keepCursor = respectCursorPreference && !moveCursorAfterSelectingCandidate
     assembler.cursor = Swift.min(keepCursor ? originalCursor : segmentEnd, assembler.length)

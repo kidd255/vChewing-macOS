@@ -171,6 +171,9 @@ extension LMAssembly {
     // 簡體中文模型？
     public let isCHS: Bool
 
+    /// 舊版 lettersKey API 僅在記憶體內相容。正式輸入與遷移均使用 LearningDBKit。
+    lazy var interpretationPreferences = LMAssembly.InterpretationPreferenceStore()
+
     // 在函式內部用以記錄狀態的開關。
     public private(set) var config = Config()
 
@@ -777,8 +780,7 @@ extension LMAssembly {
 
       // 外部詞庫主層先在此計算一次、暫不併入 `rawAllUnigrams`：
       // 下面的單字加成上限（topScore）需要把它算進去（見該處說明），
-      // 但實際併入時機仍得留到所有其它來源都追加完畢之後才做（見本函式後段），
-      // 以維持「外部詞庫排在所有既有來源之後」這條去重規則所需的順序。
+      // 實際併入時排在原廠、使用者詞庫之後，倚天保底補字之前。
       let externalMainGrams = mainExternalUnigramsFor(keyChain: keyChain, keyArray: flatKeyArray)
 
       if !config.bypassUserPhrasesData {
@@ -862,27 +864,18 @@ extension LMAssembly {
       }
       rawAllUnigrams = expandedUnigrams
 
+      var fallbackValues: [String] = []
       if config.isCassetteEnabled {
         rawAllUnigrams.insert(
           contentsOf: Self.lmCassette.unigramsFor(key: keyChain, keyArray: flatKeyArray),
           at: 0
         )
-      } else if config.isSCPCEnabled || config.alwaysSupplyETenDOSUnigrams {
+      } else if config.isSCPCEnabled {
         rawAllUnigrams += Self.lmPlainBopomofo.valuesFor(key: keyChain, isCHS: isCHS).map {
-          Homa.Gram(
-            keyArray: flatKeyArray,
-            value: $0,
-            score: config.isSCPCEnabled ? 0 : -9.5
-          )
+          Homa.Gram(keyArray: flatKeyArray, value: $0, score: 0)
         }
-      } else if rawAllUnigrams.isEmpty,
-                keyArray.count == 1,
-                Self.lmPlainBopomofo.hasValuesFor(key: keyChain) {
-        // 原廠辭典查無此讀音、但 lmPlainBopomofo 確認為合法 BPMF 讀音時，
-        // 附加低權重候選以履行 hasUnigramsForFast 的語義保證。
-        rawAllUnigrams += Self.lmPlainBopomofo.valuesFor(key: keyChain, isCHS: isCHS).map {
-          Homa.Gram(keyArray: flatKeyArray, value: $0, score: -9.5)
-        }
+      } else if config.alwaysSupplyETenDOSUnigrams || (rawAllUnigrams.isEmpty && keyArray.count == 1) {
+        fallbackValues = Self.lmPlainBopomofo.valuesFor(key: keyChain, isCHS: isCHS)
       }
 
       rawAllUnigrams.append(contentsOf: queryDateTimeUnigrams(with: keyChain, keyArray: flatKeyArray))
@@ -893,7 +886,7 @@ extension LMAssembly {
 
       // 外部詞庫主層在此追加：此時原廠辭典、NumPad、注音文、非漢字、標點、CNS、
       // 英文詞頻、替代文字列、使用者符號、使用者片語（已於前段併入並前置）、磁帶／
-      // 倚天排序、日期時間、漢典符號選單等既有來源都已經追加完畢，外部詞庫這筆
+      // 逐字選字、日期時間、漢典符號選單等既有來源都已經追加完畢，外部詞庫這筆
       // 排在它們全部之後，讓下面的 `consolidate(filter:)`——只保留每個值的首個
       // 出現——把重複值留給既有來源，外部詞庫那筆（含其分數）整個被捨棄，
       // 正好是規格 5.1 要的「既有結果優先」，不需要自備去重邏輯。
@@ -908,6 +901,10 @@ extension LMAssembly {
       // 刻意放在語彙置換迴圈之前追加：外部詞庫的 101k 筆主層條目不應是使用者
       // 置換規則唯一碰不到的來源，讓下面的迴圈同樣套用到它身上。
       rawAllUnigrams += externalMainGrams
+      // 一般組句的倚天補字只有保底分數。先保留外接詞庫的實際詞頻，避免「是」被壓到「昰」之後。
+      rawAllUnigrams += fallbackValues.map {
+        Homa.Gram(keyArray: flatKeyArray, value: $0, score: -9.5)
+      }
 
       // 語彙置換：對截至目前為止的所有候選（含剛併入的外部詞庫主層）套用一次。
       if !config.bypassUserPhrasesData, config.isPhraseReplacementEnabled {
@@ -1119,7 +1116,7 @@ extension LMAssembly {
     private func unigramsForWithAlternatives(keyArray: [Homa.PossibleKey], partiallyMatch: Bool) -> [Homa.Gram] {
       let flatKeyArray = keyArray.map(\.first)
       let keyChain = flatKeyArray.joined(separator: "-")
-      let cacheKey = "ALT\t\(keyArray.hashValue)"
+      let cacheKey = "ALT\t\(keyArray.hashValue)\t\(partiallyMatch)"
       let noEmptyKey = !flatKeyArray.isEmpty && flatKeyArray.allSatisfy { !$0.isEmpty }
       guard noEmptyKey else { return [] }
       // 檢查 LRU 快取
@@ -1199,6 +1196,15 @@ extension LMAssembly {
         }
       }
 
+      let externalMainGrams: [Homa.Gram]
+      if isExternalLexiconUsable, !config.isCassetteEnabled, let lexicon = Self.externalLexicon {
+        externalMainGrams = lexicon.unigrams(
+          readings: expandedKeyArrays.map { ($0.joined(separator: "-"), $0) }, tier: .main
+        )
+      } else {
+        externalMainGrams = []
+      }
+
       if !config.bypassUserPhrasesData {
         let allowBoostingSingleKanji = config.allowRescoringSingleKanjiCandidates
         let factorySingleReadingValueHashes: Set<Int> = factoryCoreUnigramsResult.reduce(into: []) {
@@ -1226,8 +1232,13 @@ extension LMAssembly {
               ).reversed()
             )
           }
-          if flatKeyArray.count == 1, let topScore = rawAllUnigrams.lazy.map(\.probability).max() {
-            userPhraseUnigrams = userPhraseUnigrams.map { currentUnigram in
+          allUserPhraseUnigrams.append(contentsOf: userPhraseUnigrams)
+        }
+        if flatKeyArray.count == 1, !allUserPhraseUnigrams.isEmpty {
+          let userValues = Set(allUserPhraseUnigrams.map(\.current))
+          let competitors = externalMainGrams.filter { !userValues.contains($0.current) }
+          if let topScore = (rawAllUnigrams + competitors).lazy.map(\.probability).max() {
+            allUserPhraseUnigrams = allUserPhraseUnigrams.map { currentUnigram in
               guard currentUnigram.keyArray.count == 1 else { return currentUnigram }
               return Homa.Gram(
                 keyArray: currentUnigram.keyArray,
@@ -1236,7 +1247,6 @@ extension LMAssembly {
               )
             }
           }
-          allUserPhraseUnigrams.append(contentsOf: userPhraseUnigrams)
         }
         rawAllUnigrams = allUserPhraseUnigrams + rawAllUnigrams
       }
@@ -1260,6 +1270,7 @@ extension LMAssembly {
       }
       rawAllUnigrams = expandedUnigrams
 
+      let needsFallback = config.alwaysSupplyETenDOSUnigrams || rawAllUnigrams.isEmpty
       if config.isCassetteEnabled {
         for subKeyArray in expandedKeyArrays {
           let subKeyChain = subKeyArray.joined(separator: "-")
@@ -1268,24 +1279,11 @@ extension LMAssembly {
             at: 0
           )
         }
-      } else if config.isSCPCEnabled || config.alwaysSupplyETenDOSUnigrams {
+      } else if config.isSCPCEnabled {
         for subKeyArray in expandedKeyArrays {
           let subKeyChain = subKeyArray.joined(separator: "-")
           rawAllUnigrams += Self.lmPlainBopomofo.valuesFor(key: subKeyChain, isCHS: isCHS).map {
-            Homa.Gram(
-              keyArray: flatKeyArray,
-              value: $0,
-              score: config.isSCPCEnabled ? 0 : -9.5
-            )
-          }
-        }
-      } else if rawAllUnigrams.isEmpty {
-        for subKeyArray in expandedKeyArrays {
-          let subKeyChain = subKeyArray.joined(separator: "-")
-          if Self.lmPlainBopomofo.hasValuesFor(key: subKeyChain) {
-            rawAllUnigrams += Self.lmPlainBopomofo.valuesFor(key: subKeyChain, isCHS: isCHS).map {
-              Homa.Gram(keyArray: flatKeyArray, value: $0, score: -9.5)
-            }
+            Homa.Gram(keyArray: subKeyArray, value: $0, score: 0)
           }
         }
       }
@@ -1297,6 +1295,15 @@ extension LMAssembly {
 
       if keyChain == "_punctuation_list" {
         rawAllUnigrams.append(contentsOf: getHaninSymbolMenuUnigrams())
+      }
+
+      rawAllUnigrams += externalMainGrams
+      if needsFallback, !config.isCassetteEnabled, !config.isSCPCEnabled, flatKeyArray.count == 1 {
+        for keys in expandedKeyArrays {
+          rawAllUnigrams += Self.lmPlainBopomofo.valuesFor(key: keys[0], isCHS: isCHS).map {
+            Homa.Gram(keyArray: keys, value: $0, score: -9.5)
+          }
+        }
       }
 
       if !config.bypassUserPhrasesData, config.isPhraseReplacementEnabled {

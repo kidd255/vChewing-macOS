@@ -87,8 +87,11 @@ extension LMAssembly.LMInstantiator {
     guard isExternalLexiconUsable, !config.isCassetteEnabled,
           let lexicon = Self.externalLexicon else { return [] }
     let keyChain = keyArray.joined(separator: "-")
+    let filtered = config.bypassUserPhrasesData
+      ? Set<String>() : Set(lmFiltered.unigramsFor(key: keyChain, keyArray: keyArray).map(\.current))
     return lexicon
       .unigrams(keyChain: keyChain, keyArray: keyArray, tier: .hidden)
+      .filter { !filtered.contains($0.current) }
       .sorted { $0.probability > $1.probability }
   }
 }

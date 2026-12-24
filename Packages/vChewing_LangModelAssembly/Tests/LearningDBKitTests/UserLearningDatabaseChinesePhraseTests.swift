@@ -59,22 +59,22 @@ struct UserLearningDatabaseChinesePhraseTests {
   // MARK: - 手動選字
 
   @Test
-  func testSelection_MaxOfOwnPlusOneAndOthersPlusOne() throws {
+  func testSelection_CountsEachHomophoneIndependently() throws {
     let db = try UserLearningDatabase.inMemory()
     db.recordChinesePhraseSelection(reading: Self.reading, value: "按鍵", scopes: [""], now: 10)
     #expect(db.chinesePhraseUsages(reading: Self.reading, scope: "").map(\.userCount) == [1])
     db.recordChinesePhraseSelection(reading: Self.reading, value: "按鍵", scopes: [""], now: 20)
     #expect(db.chinesePhraseUsages(reading: Self.reading, scope: "").first?.userCount == 2)
-    // 選另一個詞：max(0 + 1, 2 + 1) = 3，立刻成為首選。
+    // 首次選「案件」只記一次，兩次的「按鍵」仍排在前面。
     db.recordChinesePhraseSelection(reading: Self.reading, value: "案件", scopes: [""], now: 30)
     var usages = db.chinesePhraseUsages(reading: Self.reading, scope: "")
-    #expect(usages.map(\.value) == ["案件", "按鍵"])
-    #expect(usages.map(\.userCount) == [3, 2])
-    // 選回原詞：max(2 + 1, 3 + 1) = 4，立刻換回。
-    db.recordChinesePhraseSelection(reading: Self.reading, value: "按鍵", scopes: [""], now: 40)
-    usages = db.chinesePhraseUsages(reading: Self.reading, scope: "")
     #expect(usages.map(\.value) == ["按鍵", "案件"])
-    #expect(usages.first?.userCount == 4)
+    #expect(usages.map(\.userCount) == [2, 1])
+    // 再選一次才追平，由更新時間決定先後。
+    db.recordChinesePhraseSelection(reading: Self.reading, value: "案件", scopes: [""], now: 40)
+    usages = db.chinesePhraseUsages(reading: Self.reading, scope: "")
+    #expect(usages.map(\.value) == ["案件", "按鍵"])
+    #expect(usages.map(\.userCount) == [2, 2])
     #expect(usages.first?.updateTime == 40)
     // 快取與 SQL 一致。
     db.flush()
@@ -82,13 +82,13 @@ struct UserLearningDatabaseChinesePhraseTests {
   }
 
   @Test
-  func testSelection_OverridesLargeImportedCountImmediately() throws {
+  func testSelection_DoesNotInheritImportedPeerCount() throws {
     let db = try UserLearningDatabase.inMemory()
     db.importChinesePhraseUsages([(reading: Self.reading, value: "按鍵", count: 30)], now: 1)
     db.recordChinesePhraseSelection(reading: Self.reading, value: "案件", scopes: [""], now: 2)
     let usages = db.chinesePhraseUsages(reading: Self.reading, scope: "")
-    #expect(usages.first?.value == "案件")
-    #expect(usages.first?.userCount == 31)
+    #expect(usages.map(\.value) == ["按鍵", "案件"])
+    #expect(usages.map(\.userCount) == [30, 1])
   }
 
   @Test
@@ -120,9 +120,9 @@ struct UserLearningDatabaseChinesePhraseTests {
     #expect(db.chinesePhraseUsages(reading: Self.reading, scope: "").first?.userCount == cap)
     db.recordChinesePhraseSelection(reading: Self.reading, value: "案件", scopes: [""], now: 3)
     let usages = db.chinesePhraseUsages(reading: Self.reading, scope: "")
-    #expect(usages.map(\.value) == ["案件", "按鍵"])
-    #expect(usages.map(\.userCount) == [cap, cap])
-    #expect(usages.first?.updateTime == 3)
+    #expect(usages.map(\.value) == ["按鍵", "案件"])
+    #expect(usages.map(\.userCount) == [cap, 1])
+    #expect(usages.first?.updateTime == 2)
     db.flush()
     #expect(try db.rowCount(table: "chinese_phrase_usage") == 2)
   }
@@ -253,24 +253,49 @@ struct UserLearningDatabaseChinesePhraseTests {
   // MARK: - 維護與清除
 
   @Test
-  func testMaintenance_HalvesDeletesAndPrunesChinesePhrases() throws {
-    let policy = MaintenancePolicy(idleDaysBeforeHalving: 20, keepTopPerScope: 2, maintenanceInterval: 0)
-    let db = try UserLearningDatabase.inMemory(policy: policy)
+  func testMaintenance_HalvesOnceAtTwentyDaysAndHidesZeroCounts() throws {
+    let db = try UserLearningDatabase.inMemory()
+    let now = 60 * Self.day
+    db.importChinesePhraseUsages([(reading: "ㄆㄚ", value: "趴", count: 5)], now: 0)
     db.importChinesePhraseUsages([
-      (reading: "ㄅㄚ", value: "八", count: 1), // 閒置滿 20 天：1 / 2 = 0 → 刪除。
-      (reading: "ㄆㄚ", value: "趴", count: 8), // 閒置滿 20 天：減半為 4。
-    ], now: 0)
-    db.importChinesePhraseUsages([
-      (reading: "ㄇㄚ", value: "媽", count: 2), // 未滿 20 天，不減半。
-      (reading: "ㄈㄚ", value: "發", count: 1),
-    ], now: 19 * Self.day)
-    db.decayAndPrune(now: 20 * Self.day)
-    // 減半後：趴=4、媽=2、發=1；每範圍只留 2 筆 → 發被修剪。
+      (reading: "ㄅㄚ", value: "八", count: 1),
+      (reading: "ㄈㄚ", value: "發", count: 5),
+    ], now: now - 20 * Self.day)
+    db.importChinesePhraseUsages([(reading: "ㄇㄚ", value: "媽", count: 5)], now: now - 19 * Self.day)
+    db.decayAndPrune(now: now)
+    db.decayAndPrune(now: now)
+    #expect(db.chinesePhraseUsages(reading: "ㄆㄚ", scope: "").first?.userCount == 2)
+    #expect(db.chinesePhraseUsages(reading: "ㄆㄚ", scope: "").first?.updateTime == now)
+    #expect(db.chinesePhraseUsages(reading: "ㄈㄚ", scope: "").first?.userCount == 2)
+    #expect(db.chinesePhraseUsages(reading: "ㄇㄚ", scope: "").first?.userCount == 5)
     #expect(db.chinesePhraseUsages(reading: "ㄅㄚ", scope: "").isEmpty)
-    #expect(db.chinesePhraseUsages(reading: "ㄆㄚ", scope: "").first?.userCount == 4)
-    #expect(db.chinesePhraseUsages(reading: "ㄇㄚ", scope: "").first?.userCount == 2)
-    #expect(db.chinesePhraseUsages(reading: "ㄈㄚ", scope: "").isEmpty)
-    #expect(try db.rowCount(table: "chinese_phrase_usage") == 2)
+    #expect(!db.touchChinesePhraseUsage(reading: "ㄅㄚ", value: "八", scopes: [""], now: now + 1))
+    #expect(try db.rowCount(table: "chinese_phrase_usage") == 4)
+    db.recordChinesePhraseSelection(reading: "ㄅㄚ", value: "八", scopes: [""], now: now + 2)
+    #expect(db.chinesePhraseUsages(reading: "ㄅㄚ", scope: "").first?.userCount == 1)
+  }
+
+  @Test
+  func testMaintenance_KeepsAllReadingsOfWordsRankedInTopRowsForEachScope() throws {
+    #expect(MaintenancePolicy.default.keepTopPerScope == 2_000)
+    let db = try UserLearningDatabase.inMemory(policy: .init(keepTopPerScope: 2))
+    db.importChinesePhraseUsages([
+      (reading: "ㄒㄧㄥˊ", value: "行", count: 5),
+      (reading: "ㄏㄤˊ", value: "行", count: 4),
+      (reading: "ㄒㄧㄥˊ", value: "型", count: 3),
+      (reading: "ㄒㄧㄥˋ", value: "行", count: 1),
+    ], now: 10)
+    let app = "com.example.a"
+    db.recordChinesePhraseSelection(reading: "ㄒㄧㄥˊ", value: "行", scopes: [app], now: 10)
+    db.recordChinesePhraseSelection(reading: "ㄒㄧㄥˊ", value: "型", scopes: [app], now: 20)
+    db.recordChinesePhraseSelection(reading: "ㄒㄧㄥˊ", value: "形", scopes: [app], now: 30)
+    db.decayAndPrune(now: 40)
+    // 全域前兩列都是「行」，保留三種讀音。「型」僅在 app 範圍內入選。
+    #expect(db.chinesePhraseUsages(reading: "ㄒㄧㄥˊ", scope: "").map(\.value) == ["行"])
+    #expect(db.chinesePhraseUsages(reading: "ㄏㄤˊ", scope: "").first?.userCount == 4)
+    #expect(db.chinesePhraseUsages(reading: "ㄒㄧㄥˋ", scope: "").first?.userCount == 1)
+    #expect(db.chinesePhraseUsages(reading: "ㄒㄧㄥˊ", scope: app).map(\.value) == ["形", "型"])
+    #expect(try db.rowCount(table: "chinese_phrase_usage") == 5)
   }
 
   @Test

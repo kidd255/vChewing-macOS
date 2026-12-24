@@ -13,10 +13,8 @@ import Foundation
 extension UserLearningDatabase {
   // MARK: Public
 
-  /// 記錄一次手動選字：對給定範圍各自把該字詞的次數設為
-  /// `max(自身次數 + 1, 同讀音其他字詞的最高次數 + 1)` 並更新時間，
-  /// 保證選了立刻成為該讀音的首選、選回原詞也立刻換回。
-  /// 次數飽和於 `maxLearnedCount`（同次數時以較新的使用時間排前，故選了仍是首選）。
+  /// 每次手動選字只把選定的「讀音、字詞」在各範圍內的次數加一，並更新時間。
+  /// 次數飽和於 `maxLearnedCount`。同次數時，較新的紀錄排前。
   public func recordChinesePhraseSelection(reading: String, value: String, scopes: [String], now: Double) {
     guard !reading.isEmpty, !value.isEmpty else { return }
     let targets = Self.uniqueScopes(scopes)
@@ -26,13 +24,11 @@ extension UserLearningDatabase {
         var records = chinesePhraseCache[scope]?[reading] ?? []
         let existingIndex = records.firstIndex { $0.value == value }
         let ownCount = existingIndex.map { records[$0].userCount } ?? 0
-        let othersMax = records.lazy.filter { $0.value != value }.map(\.userCount).max() ?? 0
-        // 等同 `max(ownCount + 1, othersMax + 1)`，但在上限處飽和，避免持久化的超大次數加一時溢位。
         let updated = ChinesePhraseUsage(
           scope: scope,
           reading: reading,
           value: value,
-          userCount: Self.saturatingIncrement(Swift.max(ownCount, othersMax)),
+          userCount: Self.saturatingIncrement(ownCount),
           updateTime: now
         )
         if let existingIndex {
@@ -195,10 +191,10 @@ extension UserLearningDatabase {
 
   // MARK: Internal
 
-  /// 自 SQL 載入某範圍到快取（覆蓋）。
+  /// 衰減至零的資料列仍可留在 SQLite，只有正數紀錄參與排序與最近使用時間的更新。
   func loadChinesePhraseScopeLocked(_ scope: String) throws {
     let statement = try connection.prepare(
-      "SELECT reading, value, user_count, update_time FROM chinese_phrase_usage WHERE scope = ?1;"
+      "SELECT reading, value, user_count, update_time FROM chinese_phrase_usage WHERE scope = ?1 AND user_count > 0;"
     )
     statement.bind(1, scope)
     var loaded: [String: [ChinesePhraseUsage]] = [:]

@@ -33,7 +33,7 @@ extension InputHandlerTests {
     clearTestPOM()
     testSession.resetInputHandler(forceComposerCleanup: true)
     typeSentence("u. 2u,6s/6xu.6u4xm3z; ")
-    vCTestLog("測試就地輪替候選字：優跌能留意旅方 -> 幽蝶能留一縷芳")
+    vCTestLog("測試就地輪替候選字：優跌能留一縷方 -> 幽蝶能留一縷芳")
     let eventDataChain: [KBEvent.KeyEventData] = [
       .dataArrowHome, .dataArrowRight, .dataTab, .dataTab,
       .dataArrowRight, .dataTab, .dataArrowRight, .dataArrowRight,
@@ -86,7 +86,7 @@ extension InputHandlerTests {
 
     // 測試手動候選選取、POM 觀察以及選字後游標恢復行為。
 
-    vCTestLog("測試選字窗選字：優跌能留意旅方 -> 幽蝶能留一縷芳")
+    vCTestLog("測試選字窗選字：優跌能留一縷方 -> 幽蝶能留一縷芳")
     vCTestLog("Pref=1 nodes prior to candidate selection: \(testHandler.assembler.assembledSentence.values)")
     vCTestLog(
       "Pref=1 cursor prior to candidate selection: \(testHandler.assembler.cursor)/length: \(testHandler.assembler.length)"
@@ -113,9 +113,10 @@ extension InputHandlerTests {
     #expect(testHandler.assembler.cursor == 2)
     #expect(testSession.state.displayedText == "幽跌能留一縷芳")
     testSession.switchState(testHandler.generateStateOfCandidates())
-    testSession.candidatePairSelectionConfirmed(at: 1) // 「蝶」
+    let butterflyIndex = try #require(testSession.state.candidates.firstIndex { $0.value == "蝶" })
+    testSession.candidatePairSelectionConfirmed(at: butterflyIndex)
     #expect(testSession.state.displayedText == "幽蝶能留一縷芳")
-    #expect(testHandler.assembler.cursor == 3)
+    #expect(testHandler.assembler.cursor == 4) // 跳到下一個完整節點「能留」的末端。
 
     // 繼續在目前上下文中測試 POM 相關功能。
 

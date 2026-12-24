@@ -3,16 +3,14 @@
 // This code is released under the SPDX-License-Identifier: `LGPL-3.0-or-later`.
 
 extension Homa.Assembler {
-  /// 後續讀音要拆開已成詞的內容時，新路徑必須多出的分數（以 10 為底的對數機率）。
-  ///
-  /// 單元圖的分數常只差百分之幾，例如「差異＋是」（-9.088）與「差＋意識」（-9.038）。
-  /// 若不設門檻，每多打一個字都可能讓前面已正確的詞跳動。0.75 是以逐字輸入模擬比較後的取值：
-  /// 正確內容被改錯的次數約減少兩成，整體正確率持平；再往上調，正確率便開始下降。
-  internal static let formedWordSplitPenalty: Double = 0.75
-
-  /// 自動建議可覆寫的最早讀音位置。手動選字不受此限。
+  /// 本次組句前已固定的讀音。若舊詞剛延伸，整個新詞都不可被自動建議拆開。
   public var protectedKeyCount: Int {
-    protectedPrefix(through: length, windowEnd: length).keyCount
+    guard revisableKeyCount != nil else { return 0 }
+    if let appendBoundary, appendBoundary < length,
+       let hit = assembledSentence.findGram(at: appendBoundary) {
+      return hit.range.lowerBound < appendBoundary ? hit.range.upperBound : appendBoundary
+    }
+    return protectedPrefix(through: length, windowEnd: length).keyCount
   }
 
   /// 組句函式，會以 DAG (Directed Acyclic Graph) 動態規劃演算法更新當前組字器的 assembledSentence。
@@ -28,29 +26,62 @@ extension Homa.Assembler {
 
   /// 編輯中段時，從編輯點附近重新斷詞，絕不沿用橫跨編輯點的舊節點。
   @discardableResult
-  internal func assemble(unchangedThrough limit: Int, windowEnd: Int? = nil) -> [Homa.GramInPath] {
+  internal func assemble(
+    unchangedThrough limit: Int, windowEnd: Int? = nil, appending: Bool = false
+  ) -> [Homa.GramInPath] {
     let prefix = protectedPrefix(through: limit, windowEnd: windowEnd ?? length)
+    appendBoundary = appending && revisableKeyCount != nil ? prefix.keyCount : nil
+    if appending, revisableKeyCount != nil, appendExactMatch(after: prefix) {
+      return assembledSentence
+    }
     Homa.PathFinder(
       config: config,
       prefix: prefix,
-      formedWords: formedWords(through: limit),
+      useSelectionHistory: revisableKeyCount != nil,
       assembledSentence: &assembledSentence
     )
     return assembledSentence
   }
 
-  /// 上次組句中、編輯點之前的多字詞所佔的讀音範圍。僅在限制回改範圍時（連續輸入）使用。
-  private func formedWords(through limit: Int) -> [Range<Int>] {
-    guard revisableKeyCount != nil else { return [] }
-    var result = [Range<Int>]()
-    var position = 0
-    for gram in assembledSentence {
-      let end = position + gram.segLength
-      guard end <= limit else { break }
-      if gram.segLength > 1 { result.append(position ..< end) }
-      position = end
+  /// 完整匹配只接受每個位置皆為實際輸入的讀音，前綴查詢回傳的補全不算命中。
+  private func matches(_ gram: Homa.Gram, at start: Int) -> Bool {
+    guard start >= 0, start + gram.segLength <= keys.count else { return false }
+    for (offset, reading) in gram.keyArray.enumerated() {
+      switch keys[start + offset] {
+      case let .singleKey(key): if key != reading { return false }
+      case let .multipleKeys(options): if !options.contains(reading) { return false }
+      }
     }
-    return result
+    return true
+  }
+
+  /// 只在尾端新增讀音時採用。使用者改選、編輯中段和重新載入詞庫都必須重新評估。
+  private func appendExactMatch(after prefix: (wordCount: Int, keyCount: Int)) -> Bool {
+    func exactWord(from start: Int, extending word: Homa.GramInPath? = nil) -> Homa.Gram? {
+      guard start < length, let node = segments[start][length - start] else { return nil }
+      return node.selectExactMatch { gram in
+        guard gram.isUnigram, gram.segLength == length - start, matches(gram, at: start) else { return false }
+        guard let word else { return true }
+        return gram.current.hasPrefix(word.value) && gram.keyArray.starts(with: word.keyArray)
+      }
+    }
+
+    // 自動成詞可以原樣延伸，例如「差異」變成「差異性」。不可吞掉手選或改寫原詞。
+    if prefix.wordCount > 0 {
+      let last = assembledSentence[prefix.wordCount - 1]
+      let start = prefix.keyCount - last.segLength
+      if !last.isExplicit, last.segLength > 1, !last.isReadingMismatched,
+         segments[start][last.segLength]?.isOverridden == false,
+         let longer = exactWord(from: start, extending: last) {
+        assembledSentence = Array(assembledSentence.prefix(prefix.wordCount - 1))
+          + [.init(gram: longer, isExplicit: false)]
+        return true
+      }
+    }
+    guard let word = exactWord(from: prefix.keyCount) else { return false }
+    assembledSentence = Array(assembledSentence.prefix(prefix.wordCount))
+      + [.init(gram: word, isExplicit: false)]
+    return true
   }
 
   /// 僅沿用上次組句的完整節點。界線落在詞中時保留整個詞，並保留原本的手選標記。
@@ -70,7 +101,11 @@ extension Homa.Assembler {
     for (index, gram) in assembledSentence.enumerated() {
       let end = position + gram.segLength
       guard end <= limit else { break }
-      if position < boundary || gram.isExplicit || isPunctuation(gram.value) {
+      let fixedWord = gram.segLength > 1 && matches(gram.gram, at: position)
+      // 強制的文脈覆寫也要保留。普通的單音節建議仍允許後面的讀音組成長詞。
+      let node = segments[position][gram.segLength]
+      let forced = node?.currentOverrideType == .withSpecified && (node?.overridingScore ?? 0) > 0
+      if position < boundary || gram.isExplicit || isPunctuation(gram.value) || fixedWord || forced {
         prefix = (index + 1, end)
       }
       position = end
@@ -93,7 +128,7 @@ extension Homa {
     init(
       config: Homa.Config,
       prefix: (wordCount: Int, keyCount: Int),
-      formedWords: [Range<Int>] = [],
+      useSelectionHistory: Bool,
       assembledSentence: inout [Homa.GramInPath]
     ) {
       var newAssembledSentence = [Homa.GramInPath]()
@@ -104,20 +139,21 @@ extension Homa {
       let keyCount = config.keys.count - prefix.keyCount
       let preserved = config.assembledSentence.prefix(prefix.wordCount)
 
-      // 動態規劃陣列：dp[i] 表示到位置 i 的最佳分數
-      var dp = [Double](repeating: Double(Int32.min), count: keyCount + 1)
+      // 主分相同時依序比較多音節手選次數、詞數（少者優先）、多音節詞庫分數。
+      typealias Rank = (score: Double, selections: Double, negWords: Int, lexical: Double)
+      var dp = [Rank](repeating: (-.infinity, 0, 0, 0), count: keyCount + 1)
       // 回溯陣列：parent[i] 記錄到達位置 i 的最佳前驅節點和使用者刻意覆蓋之狀態
       var parent = [GramState?](repeating: nil, count: keyCount + 1)
 
       // 前文對每條後續路徑貢獻相同的分數。保留最後一詞，供雙元圖查詢。
-      dp[0] = 0
+      dp[0] = (0, 0, 0, 0)
       if let last = preserved.last {
         parent[0] = (last.gram, last.isExplicit)
       }
 
       // DAG 動態規劃主循環
       for i in 0 ..< keyCount {
-        guard dp[i] > Double(Int32.min) else { continue } // 只處理可達的位置
+        guard dp[i].score.isFinite else { continue }
 
         // 遍歷從位置 i 開始的所有可能節點
         for (length, nextNode) in config.segments[prefix.keyCount + i] {
@@ -128,19 +164,24 @@ extension Homa {
 
           // 計算新的權重分數，考慮前一個字詞的影響
           let previousCurrent = parent[i]?.gram?.current ?? ""
-          var newScore = dp[i] + nextNode.getScore(previous: previousCurrent)
-          // 從已成詞的內容中間起頭、又吃進其後讀音的節點，須明顯勝出才能拆開該詞。
-          // 詞的延伸（起點不變、變得更長）不受影響。
-          let nodeStart = prefix.keyCount + i
-          let nodeEnd = nodeStart + length
-          let splitsFormedWord = formedWords.contains {
-            $0.lowerBound < nodeStart && nodeStart < $0.upperBound && $0.upperBound < nodeEnd
+          let score = nextNode.getScore(previous: previousCurrent)
+          var rank = dp[i]
+          if useSelectionHistory {
+            // 不讓同音候選的微量排序加分左右斷詞，也不覆蓋手選、雙元圖或 POM 的權重。
+            let base = nextGram.selection?.segmentScore ?? nextGram.probability
+            rank.score += nextNode.isOverridden ? score : base
+            rank.negWords -= 1
+            if length > 1 {
+              rank.selections += Double(nextGram.selection?.count ?? 0)
+              rank.lexical += base
+            }
+          } else {
+            rank.score += score
           }
-          if splitsFormedWord { newScore -= Homa.Assembler.formedWordSplitPenalty }
 
           // 如果找到更好的路徑，更新 dp 和 parent
-          if newScore > dp[nextPos] {
-            dp[nextPos] = newScore
+          if rank > dp[nextPos] {
+            dp[nextPos] = rank
             parent[nextPos] = (nextGram, nextNode.isExplicitlyOverridden)
           }
         }

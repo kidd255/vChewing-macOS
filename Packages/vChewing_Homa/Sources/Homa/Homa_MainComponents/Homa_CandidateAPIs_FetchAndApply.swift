@@ -5,6 +5,16 @@
 // MARK: - Extending Assembler for Candidates (Fetch).
 
 extension Homa.Assembler {
+  /// 將候選清單專用的單元圖補到相同讀音的節點尾端，不改變目前選字或詞庫快取。
+  public func supplyCandidate(_ gram: Homa.Gram, startingAt start: Int) {
+    guard gram.isUnigram, segments.indices.contains(start),
+          let node = segments[start][gram.segLength],
+          node.allActualKeyArraysCached.contains(gram.keyArray),
+          !node.grams.contains(where: { $0.keyArray == gram.keyArray && $0.current == gram.current })
+    else { return }
+    node.syncingGrams(from: node.grams + [gram])
+  }
+
   /// 規定候選字陣列內容的獲取範圍類型：
   /// - all: 不只包含其它兩類結果，還允許游標穿插候選字。
   /// - beginAt: 僅獲取從當前游標位置開始的節點內的候選字。
@@ -79,6 +89,7 @@ extension Homa.Assembler {
   ///   - location: 游標位置。
   ///   - overrideType: 指定覆寫行為。
   ///   - isExplicitlyOverridden: 是否視為使用者明確覆寫，而非自動機制。
+  ///   - minimumLocation: 自動建議不得跨過的讀音位置。手動選字預設不限。
   /// - Throws: 如果沒有找到相符的節點或無法覆寫，拋出適當的異常。
   public func overrideCandidate(
     _ candidate: Homa.CandidatePair,
@@ -86,6 +97,7 @@ extension Homa.Assembler {
     type overrideType: Homa.Node.OverrideType = .withSpecified,
     isExplicitlyOverridden: Bool = false,
     enforceRetokenization: Bool = false,
+    minimumLocation: Int = 0,
     perceptionHandler: ((Homa.PerceptionIntel) -> ())? = nil
   ) throws {
     try overrideCandidateAgainst(
@@ -96,6 +108,7 @@ extension Homa.Assembler {
       type: overrideType,
       isExplicitlyOverridden: isExplicitlyOverridden,
       enforceRetokenization: enforceRetokenization,
+      minimumLocation: minimumLocation,
       perceptionHandler: perceptionHandler
     )
   }

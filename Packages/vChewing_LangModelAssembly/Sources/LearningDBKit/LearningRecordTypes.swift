@@ -115,7 +115,7 @@ public struct MaintenancePolicy: Sendable {
 
   /// 閒置達此天數者計數減半。
   public var idleDaysBeforeHalving: Double
-  /// 每個範圍只保留計數最高的前 N 筆。
+  /// 每個範圍依計數與時間取前 N 筆，中文另保留入選字詞的其他讀音。
   public var keepTopPerScope: Int
   /// 兩次維護之間的最短間隔（秒）。
   public var maintenanceInterval: TimeInterval

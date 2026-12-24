@@ -139,10 +139,92 @@ extension InputHandlerTests {
     #expect(testSession.state.displayedText == "按鍵")
     try selectCandidate("案件", handler: testHandler, session: testSession)
     pressEnter(testHandler)
-    #expect(learnedValues("ㄢˋ-ㄐㄧㄢˋ") == ["案件", "按鍵"]) // 案件 = max(0 + 1, 1 + 1) = 2。
+    #expect(learnedValues("ㄢˋ-ㄐㄧㄢˋ") == ["案件", "按鍵"]) // 各選一次，較新者優先。
     clearTestPOM()
     typeSentence("04ru04")
     #expect(testSession.state.displayedText == "案件")
+  }
+
+  /// 由真實候選窗流程選取只在隱藏層的詞。預覽與放棄不計次，遞交後重開資料庫仍生效。
+  @Test
+  func testHiddenSelectionPersistsOnce() throws {
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler()
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let url = folder.appendingPathComponent("vChewing_user-learning.sqlite")
+    defer {
+      restore()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let keys = ["ㄢˋ", "ㄐㄧㄢˋ"]
+    let reading = keys.joined(separator: "-")
+    let unload = try prepareExternalLexicon(zhuyin: [
+      (readingKey: reading, value: "暗鍵", score: -12, tier: .hidden),
+    ])
+    defer { unload() }
+    typealias LM = LMAssembly.LMInstantiator
+    LM.openLearningDatabase(at: url)
+    session.clientBundleIdentifier = "test.editor"
+    typeSentence("04ru04")
+    #expect(session.state.displayedText == "案件")
+    handler.consolidateNode(candidate: (keys, "暗鍵"), skipObservation: true)
+    session.switchState(.ofAbortion())
+    #expect(learnedValues(reading).isEmpty)
+    typeSentence("04ru04")
+    try selectCandidate("暗鍵", handler: handler, session: session)
+    #expect(session.state.displayedText == "暗鍵")
+    pressEnter(handler)
+    clearTestPOM()
+    LM.closeLearningDatabase()
+    LM.openLearningDatabase(at: url)
+    for scope in ["", "test.editor"] {
+      let rows = try #require(LM.learningDB?.chinesePhraseUsages(reading: reading, scope: scope))
+      #expect(rows.map(\.value) == ["暗鍵"])
+      #expect(rows.map(\.userCount) == [1])
+    }
+    typeSentence("04ru04")
+    #expect(session.state.displayedText == "暗鍵")
+  }
+
+  /// 本機有隨附繁中詞庫時，以實際詞庫的詞條重播大千按鍵。CI 未附第三方資料時另有合成測試。
+  @Test
+  func testBundledLexiconKeepsChayiShi() throws {
+    typealias LM = LMAssembly.LMInstantiator
+    guard let url = LM.externalLexiconBundledURL(fileName: "vChewing_external-lexicon-cht.sqlite") else { return }
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler("")
+    let originalExternal = handler.prefs.externalLexiconEnabled
+    defer {
+      LM.unloadExternalLexicon()
+      handler.prefs.externalLexiconEnabled = originalExternal
+      restore()
+    }
+    try #require(LM.loadExternalLexicon(path: url.path, expectedMode: LM.ExternalLexiconModeToken.cht))
+    handler.prefs.externalLexiconEnabled = true
+    handler.currentLM.syncPrefs()
+    let keys = ["ㄧˋ", "ㄕˋ"]
+    #expect(handler.currentLM.mainExternalUnigramsFor(keyChain: "ㄧˋ-ㄕˋ", keyArray: keys)
+      .contains { $0.current == "意識" })
+    let imported = handler.currentLM.importChinesePhraseUsages([.init(keyArray: keys, value: "意識", userCount: 999)])
+    try #require(imported == 1)
+    let learned = try #require(handler.currentLM.unigramsFor(keyArray: keys).first)
+    #expect(learned.current == "意識")
+    #expect(learned.selection?.count == 999)
+    for mixed in [false, true] {
+      handler.prefs.mixedAlphanumericalEnabled = mixed
+      session.resetInputHandler(forceComposerCleanup: true)
+      typeSentence("t8 u4")
+      #expect(session.state.displayedText == "差異")
+      typeSentence("g4")
+      #expect(session.state.displayedText == "差異是")
+      var suggestion = LMAssembly.OverrideSuggestion()
+      suggestion.forceHighScoreOverride = true
+      suggestion.candidates = [(["ㄕˋ"], "意識", 0, nil)]
+      suggestion.overrideCursor = 2
+      handler.currentLM.lxPerceptor.testInjectedSuggestion = suggestion
+      handler.retrievePOMSuggestions(apply: true)
+      #expect(handler.assembler.assembledSentence.values == ["差異", "是"])
+      pressEnter(handler)
+      #expect(session.recentCommissions.last == "差異是")
+    }
   }
 
   /// 按 Esc（`.ofAbortion`）放棄時不學。
@@ -338,5 +420,47 @@ extension InputHandlerTests {
     #expect(testSession.recentCommissions.last == "r" + expectedTop)
     #expect(db.chinesePhraseUsages(reading: "ㄧˋ", scope: "").map(\.value) == [expectedTop])
     #expect(db.chinesePhraseUsages(reading: "ㄧˋ", scope: "").first?.userCount == 1)
+  }
+
+  /// 同一句的兩個「妳」都帶有 explicit 標記，只有第二個來自選字窗。
+  @Test
+  func test_IH_ChinesePhraseLearning_TabAndManualSameWordCountOnce() throws {
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler()
+    let originalAutoCompletion = handler.prefs.autoCompletionEnabled
+    handler.prefs.autoCompletionEnabled = false
+    defer {
+      handler.prefs.autoCompletionEnabled = originalAutoCompletion
+      restore()
+    }
+    typeSentence("su3")
+    #expect(handler.triageInput(event: KBEvent.KeyEventData.dataTab.asEvent))
+    #expect(session.state.displayedText == "妳")
+    typeSentence("su3")
+    try selectCandidate("妳", handler: handler, session: session)
+    #expect(handler.assembler.assembledSentence.map(\.isExplicit) == [true, true])
+    pressEnter(handler)
+    #expect(session.recentCommissions.last == "妳妳")
+    let db = try #require(LMAssembly.LMInstantiator.learningDB)
+    #expect(db.chinesePhraseUsages(reading: "ㄋㄧˇ", scope: "").map(\.userCount) == [1])
+  }
+
+  /// 在手選節點前插入讀音後預覽候選，保留原節點的手選紀錄。
+  @Test
+  func test_IH_ChinesePhraseLearning_ManualSelectionsSurviveInsertionAndPreview() throws {
+    let (handler, session, restore) = try prepareChinesePhraseLearningHandler()
+    defer { restore() }
+    typeSentence("su3")
+    try selectCandidate("妳", handler: handler, session: session)
+    #expect(handler.triageInput(event: KBEvent.KeyEventData.dataArrowHome.asEvent))
+    typeSentence("su3")
+    #expect(handler.triageInput(event: KBEvent.KeyEventData.dataArrowDown.asEvent))
+    let index = try #require(session.state.candidates.firstIndex { $0.value == "妳" })
+    session.state.highlightedCandidateIndex = index
+    handler.previewCurrentCandidateAtCompositionBuffer()
+    session.candidatePairSelectionConfirmed(at: index)
+    pressEnter(handler)
+    #expect(session.recentCommissions.last == "妳妳")
+    let db = try #require(LMAssembly.LMInstantiator.learningDB)
+    #expect(db.chinesePhraseUsages(reading: "ㄋㄧˇ", scope: "").map(\.userCount) == [2])
   }
 }

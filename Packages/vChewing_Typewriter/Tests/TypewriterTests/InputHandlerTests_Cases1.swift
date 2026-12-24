@@ -110,7 +110,51 @@ extension InputHandlerTests {
       #expect(handler.assembler.assembledSentence.values == ["差異"], "mixed=\(mixed)")
       typeSentence("g4")
       #expect(handler.assembler.assembledSentence.values == ["差異", "是"], "mixed=\(mixed)")
+      handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = true
+      var suggestion = LMAssembly.OverrideSuggestion()
+      suggestion.forceHighScoreOverride = true
+      suggestion.candidates = [(["ㄕˋ"], "意識", 0, nil)]
+      suggestion.overrideCursor = 2
+      handler.currentLM.lxPerceptor.testInjectedSuggestion = suggestion
+      handler.retrievePOMSuggestions(apply: true)
+      #expect(handler.assembler.assembledSentence.values == ["差異", "是"])
+      handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = false
     }
+  }
+
+  @Test
+  func testPOMCannotRewriteAnExtendedWord() throws {
+    let handler = try #require(testHandler)
+    let session = try #require(testSession)
+    handler.prefs.useSCPCTypingMode = false
+    handler.prefs.fetchSuggestionsFromPerceptionOverrideModel = true
+    session.resetInputHandler(forceComposerCleanup: true)
+    clearTestPOM()
+    let keys = ["ㄔㄚ", "ㄧˋ", "ㄕˋ"]
+    let grams: [Homa.Gram] = [
+      .init(keyArray: ["ㄔㄚ"], value: "差", score: -5),
+      .init(keyArray: ["ㄧˋ"], value: "亦", score: -5),
+      .init(keyArray: ["ㄕˋ"], value: "是", score: -5),
+      .init(keyArray: ["ㄔㄚ", "ㄧˋ"], value: "差異", score: -4),
+      .init(keyArray: keys, value: "差異式", score: -6),
+      .init(keyArray: keys, value: "差意識", score: -3),
+    ]
+    defer { handler.currentLM.clearTemporaryData(isFiltering: false) }
+    grams.forEach { handler.currentLM.insertTemporaryData(unigram: $0, isFiltering: false) }
+    typeSentence("t8 u4")
+    #expect(handler.assembler.assembledSentence.values == ["差異"])
+    typeSentence("g4")
+    #expect(handler.assembler.assembledSentence.values == ["差異式"])
+    var suggestion = LMAssembly.OverrideSuggestion()
+    suggestion.forceHighScoreOverride = true
+    suggestion.candidates = [(keys, "差意識", 0, nil)]
+    suggestion.overrideCursor = 2
+    handler.currentLM.lxPerceptor.testInjectedSuggestion = suggestion
+    handler.retrievePOMSuggestions(apply: true)
+    #expect(handler.assembler.assembledSentence.values == ["差異式"])
+    handler.consolidateNode(candidate: (keys, "差意識"), explicitlyChosen: true)
+    #expect(handler.assembler.assembledSentence.values == ["差意識"])
+    #expect(handler.assembler.assembledSentence.last?.isExplicit == true)
   }
 
   /// 測試基本的打字組句（不是ㄅ半注音）。
@@ -123,15 +167,17 @@ extension InputHandlerTests {
     testHandler.prefs.enforceETenDOSCandidateSequence = false
     testHandler.prefs.useSCPCTypingMode = false
     clearTestPOM()
-    vCTestLog("測試組句：幽蝶能留一縷芳，但這裡暫時先期待失敗結果「優跌能留意旅方」")
+    vCTestLog("測試組句：保留「能留」，後續讀音仍可組成「一縷」。")
     testSession.resetInputHandler(forceComposerCleanup: true)
     // 打「幽蝶能留一縷芳」的讀音：「ㄧㄡ ㄉㄧㄝˊ ㄋㄥˊ ㄌㄧㄡˊ ㄧ ㄌㄩˇ ㄈㄤ」，最後空格是陰平聲調。
-    typeSentence("u. 2u,6s/6xu.6u4xm3z; ")
+    typeSentence("u. 2u,6s/6xu.6")
+    #expect(testHandler.assembler.assembledSentence.values.last == "能留")
+    typeSentence("u4xm3z; ")
     let resultText1 = generateDisplayedText()
     vCTestLog("- // 組字結果：\(resultText1)")
-    #expect(resultText1 == "優跌能留意旅方")
+    #expect(resultText1 == "優跌能留一縷方")
     #expect(testHandler.triageInput(event: KBEvent.KeyEventData.dataEnterReturn.asEvent))
-    #expect(testSession.recentCommissions.joined() == "優跌能留意旅方")
+    #expect(testSession.recentCommissions.joined() == "優跌能留一縷方")
   }
 
   /// 測試基本的逐字選字（ㄅ半注音）。

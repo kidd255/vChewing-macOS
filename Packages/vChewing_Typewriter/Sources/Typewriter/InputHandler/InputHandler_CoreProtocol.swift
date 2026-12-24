@@ -52,9 +52,9 @@ public protocol InputHandlerProtocol: AnyObject {
   var strCodePointBuffer: String { get set } // 內碼輸入專用組碼區
   var calligrapher: String { get set } // 磁帶專用組筆區
   var mixedAlphanumericalBuffer: String { get set } // 混輸暫存 ASCII 緩衝區
-  /// 本次組字中經候選窗、替代文字列或自動完成手動選定的 (讀音, 字詞) 比對鍵；`clear()` 時清空。
+  /// 每個節點最後一次手選的候選。相同詞在同一句出現多次時分開計算。
   /// 供中文長期選字學習區分手動選字與 Tab 輪替（Homa 的輪替也會把節點標為 explicit）。
-  var manuallySelectedPhraseKeys: Set<String> { get set }
+  var manuallySelectedPhraseKeys: [FIUUID: Homa.CandidatePair] { get set }
   var composer: Tekkon.Composer { get set } // 注拼槽
   var assembler: Homa.Assembler { get set } // 組字器
 }
@@ -280,7 +280,6 @@ extension InputHandlerProtocol {
     explicitlyChosen: Bool = false
   ) {
     let theCandidate: Homa.CandidatePair = .init(candidate)
-    if explicitlyChosen { noteManualPhraseSelection(keyArray: theCandidate.keyArray, value: theCandidate.value) }
 
     // 英文前綴補全：候選與節點皆為英文 key 但不同 → 以整詞替換節點。
     if applyEnglishCompletionIfNeeded(candidate: theCandidate) {
@@ -295,6 +294,11 @@ extension InputHandlerProtocol {
     if applyCrossInterpretationSwapIfNeeded(
       candidate: theCandidate, explicitlyChosen: explicitlyChosen
     ) {
+      if explicitlyChosen {
+        noteManualPhraseSelection(
+          keyArray: theCandidate.keyArray, value: theCandidate.value, at: actualNodeCursorPosition
+        )
+      }
       if moveCursorAfterSelectingCandidate, respectCursorPushing {
         try? assembler.jumpCursorBySegment(to: .front)
       }
@@ -303,6 +307,14 @@ extension InputHandlerProtocol {
 
     let preservedSentenceBeforeConsolidation = assembler.assembledSentence
     let preservedCursorPosition = actualNodeCursorPosition
+    // 隱藏層只在選取時加入對應的節點。預覽結束時會還原整個組字器。
+    if !fetchRawQueriedCandidatesFromAssembler().contains(where: { $0.pair == theCandidate }),
+       let hidden = currentLM.hiddenExternalUnigramsFor(keyArray: theCandidate.keyArray)
+       .first(where: { $0.current == theCandidate.value }) {
+      let start = homaCandidateCursorType == .placedFront
+        ? assembler.cursor - theCandidate.segLength : assembler.cursor
+      assembler.supplyCandidate(hidden, startingAt: start)
+    }
 
     /// 必須先鞏固當前組字器游標上下文、以消滅意料之外的影響，但在內文組字區內就地輪替候選字詞時除外。
     if preConsolidate { consolidateCursorContext(with: theCandidate) }
@@ -314,6 +326,13 @@ extension InputHandlerProtocol {
           && $0.1.current == theCandidate.value
       })
     var overrideTaskResult = false
+    defer {
+      if explicitlyChosen, overrideTaskResult,
+         let hit = assembler.assembledSentence.findGram(at: preservedCursorPosition),
+         hit.gram.isExplicit, hit.gram.asCandidatePair == theCandidate {
+        noteManualPhraseSelection(keyArray: theCandidate.keyArray, value: theCandidate.value, at: hit.range.lowerBound)
+      }
+    }
     if pomSuggestion != nil {
       // 強制 retokenization 並用 withSpecified 覆寫
       overrideTaskResult = assembler.overrideCandidate(
@@ -414,7 +433,9 @@ extension InputHandlerProtocol {
     // `assembler.keys`（原始鍵陣列），若只做淺層還原，`keys` 會在預覽結束後
     // 繼續殘留變動、與已還原的組句結果互相矛盾。`Homa.Assembler(from:)` 即為此需求
     // 而生的深拷貝建構子（見其文件註解），故整顆置換回去最為安全。
-    let assemblerBackup = Homa.Assembler(from: assembler)
+    // 在副本上預覽，保留原本的節點識別碼供遞交時辨識手選紀錄。
+    let assemblerBackup = assembler
+    assembler = Homa.Assembler(from: assemblerBackup)
     defer { assembler = assemblerBackup }
     var theState = session.state
     consolidateNode(
@@ -684,9 +705,6 @@ extension InputHandlerProtocol {
     let rawCandidates = fetchRawQueriedCandidatesFromAssembler()
     var arrCandidates = rawCandidates.map(\.pair)
 
-    /// 原理：nodes 這個回饋結果包含一堆子陣列，分別對應不同詞長的候選字。
-    /// 這裡先對陣列排序、讓最長候選字的子陣列的優先權最高。
-    /// 這個過程不會傷到子陣列內部的排序。
     if arrCandidates.isEmpty { return .init() }
     // 決定是否根據漸退記憶模組的建議來調整候選字詞的順序。
     let skipPOMHandling: Bool = fixOrder
@@ -716,6 +734,13 @@ extension InputHandlerProtocol {
       arrCandidates = deduplicateCandidatesPreservingOrder(arrCandidates)
       arrCandidates = arrCandidates.stableSort { $0.keyArray.count > $1.keyArray.count }
     case true: break
+    }
+
+    // 固定順序、逐字選字與非注音候選沿用原順序。倚天單字序列仍在此後套用。
+    if !fixOrder, currentTypingMethod == .vChewingFactory,
+       !prefs.useSCPCTypingMode, !prefs.cassetteEnabled,
+       candidateZhuyinReadings.contains(assembler.keys[actualNodeCursorPosition].first) {
+      arrCandidates = rankCandidatesByComposition(arrCandidates)
     }
 
     if currentTypingMethod == .vChewingFactory,
@@ -768,6 +793,27 @@ extension InputHandlerProtocol {
       }
     }
     return finalCandidates
+  }
+
+  /// 先比詞長，再比候選與組字區從該詞起點開始的共同前綴，均以 UTF-16 碼元計算。
+  /// 同順位保留語言模組的學習結果及漸退記憶順序，不改動組字器或輪替候選清單。
+  private func rankCandidatesByComposition(_ candidates: [Homa.CandidatePair]) -> [Homa.CandidatePair] {
+    let text = assembler.assembledSentence.map(\.value).joined()
+    let cursor = assembler.cursor
+    let placedFront = homaCandidateCursorType == .placedFront
+    // 前置游標的候選起點隨音節數而異。每個起點只轉換一次讀音與文字座標。
+    var suffixes = [Int: Substring]()
+    let ranked = candidates.map { candidate in
+      let start = placedFront ? max(0, cursor - candidate.segLength) : cursor
+      if suffixes[start] == nil {
+        suffixes[start] = text.dropFirst(convertCursorForDisplay(start))
+      }
+      let suffix = suffixes[start] ?? ""
+      let units = candidate.value.utf16
+      let common = zip(units, suffix.utf16).prefix { $0.0 == $0.1 }.count
+      return (pair: candidate, rank: (units.count, common))
+    }
+    return ranked.stableSort { $0.rank > $1.rank }.map(\.pair)
   }
 
   /// 既有候選所涵蓋的每一個讀音跨距，各自查外部詞庫的隱藏層，合併後依分數由高至低排序。
@@ -905,19 +951,36 @@ extension InputHandlerProtocol {
     let appendables = filterPOMAppendables(from: suggestion, rawCandidates: rawCandidates)
     arrResult.append(contentsOf: appendables)
     if apply {
-      if !suggestion.isEmpty, let newestSuggestedCandidate = suggestion.candidates.last {
+      if let newestSuggestedCandidate = appendables.last?.1 {
         let overrideBehavior: Homa.Node.OverrideType = suggestion.forceHighScoreOverride
           ? .withSpecified
           : .withTopGramScore
         let cursorForOverride = suggestion.overrideCursor ?? actualNodeCursorPosition
         // 在拆詞前先排除受保護的目標。依字面查找時還要核對實際起點。
         let protectedKeyCount = assembler.protectedKeyCount
-        guard cursorForOverride >= protectedKeyCount else {
+        guard protectedKeyCount < assembler.length, cursorForOverride >= protectedKeyCount else {
           return arrResult.stableSort { $0.1.probability > $1.1.probability }
         }
         var effectiveCursorForOverride = cursorForOverride
         if let gramHit = assembler.assembledSentence.findGram(at: cursorForOverride) {
           if gramHit.gram.keyArray.count > newestSuggestedCandidate.keyArray.count {
+            // POM 有時只傳回一個讀音。先查完整詞，避免為了換同音詞拆掉整個節點。
+            guard newestSuggestedCandidate.keyArray.count == 1,
+                  gramHit.gram.keyArray.contains(newestSuggestedCandidate.keyArray[0]) else {
+              return arrResult.stableSort { $0.1.probability > $1.1.probability }
+            }
+            let pair = Homa.CandidatePair(keyArray: gramHit.gram.keyArray, value: newestSuggestedCandidate.current)
+            if (try? assembler.overrideCandidate(
+              pair, at: gramHit.range.lowerBound, type: overrideBehavior, enforceRetokenization: true,
+              minimumLocation: gramHit.range.lowerBound
+            )) != nil {
+              return arrResult.stableSort { $0.1.probability > $1.1.probability }
+            }
+            guard pomShortToLongAllowed(
+              existingScore: gramHit.gram.score, suggestedScore: newestSuggestedCandidate.probability
+            ) else {
+              return arrResult.stableSort { $0.1.probability > $1.1.probability }
+            }
             // 當現有節點比 POM 建議長時（例：多段詞「多期」vs 單段詞「奇」），
             // 先將多段詞拆分為獨立單段詞，後續 literal override 才能正確匹配。
             let grams = gramHit.gram
@@ -934,21 +997,12 @@ extension InputHandlerProtocol {
               if [key] == newestSuggestedCandidate.keyArray { effectiveCursorForOverride = pos }
               pos += 1
             }
-
-            // 若建議會將現有節點縮短（short->long 替換），要求建議的分數
-            // 必須明顯高於既有節點分數才允許套用（避免微小差異導致惡性覆寫）。
-            let existingScore = gramHit.gram.score
-            let suggestedScore = newestSuggestedCandidate.probability
-            // 預設門檻：需要至少超越既有節點 0.5 分（可視為安全餘量）
-            if !pomShortToLongAllowed(existingScore: existingScore, suggestedScore: suggestedScore) {
-              return arrResult.stableSort { $0.1.probability > $1.1.probability }
-            }
           }
         }
         // POM 建議的 keyArray 僅含 head reading（可能與實際候選的完整 keyArray 不符），
         // 因此一律使用 literal override（不查 keyArray）讓 Homa 按 value 搜尋重疊節點。
         _ = try? assembler.overrideCandidateLiteral(
-          newestSuggestedCandidate.value,
+          newestSuggestedCandidate.current,
           at: effectiveCursorForOverride,
           overrideType: overrideBehavior,
           enforceRetokenization: true,
@@ -1121,6 +1175,9 @@ extension InputHandlerProtocol {
     Homa.CandidatePair(keyArray: keyArray, value: value)
   }
 }
+
+/// 只在首次開啟一般選字窗時建立合法注音讀音集合，排除英文、標點及單獨聲調。
+private let candidateZhuyinReadings = Tekkon.MandarinParser.ofDachen.allPossibleReadings
 
 // MARK: - Components for Popup Composition Buffer (PCB) Window.
 

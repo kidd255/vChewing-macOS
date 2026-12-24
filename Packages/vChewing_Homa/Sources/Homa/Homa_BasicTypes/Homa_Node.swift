@@ -195,6 +195,13 @@ extension Homa.Node {
   /// 給出該節點內部元圖陣列內目前被索引位置所指向的元圖的資料值。
   public var value: String? { currentGram?.current }
 
+  /// 完整讀音可命中排在補全候選之後的元圖。保留候選順序，也不標記為手選。
+  internal func selectExactMatch(where matches: (Homa.Gram) -> Bool) -> Homa.Gram? {
+    guard !isOverridden, let index = grams.firstIndex(where: matches) else { return nil }
+    currentGramIndex = index
+    return grams[index]
+  }
+
   /// 給出目前的最高權重單元圖當中的權重值。該結果可能會受節點覆寫狀態所影響。
   private var unigramScore: Double {
     let unigrams = grams.filter { ($0.previous ?? "").isEmpty }

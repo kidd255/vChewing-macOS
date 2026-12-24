@@ -209,7 +209,7 @@ extension InputHandlerProtocol {
       rollbackAlternativeApplication(originalKeys: originalKeys, at: start, restoringCursor: originalCursor)
       return false
     }
-    noteManualPhraseSelection(keyArray: suggestion.replacementKeys, value: suggestion.replacementValue)
+    noteManualPhraseSelection(keyArray: suggestion.replacementKeys, value: suggestion.replacementValue, at: start)
     assembler.cursor = assembler.length
     return true
   }

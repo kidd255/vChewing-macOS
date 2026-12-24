@@ -50,10 +50,15 @@ struct LMChinesePhraseLearningTests {
     #expect(values(instance, Self.anJian) == ["案件", "按鍵", "暗箭"]) // 未學習：依原分數（同時寫入快取）。
     instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "按鍵")
     #expect(values(instance, Self.anJian) == ["按鍵", "案件", "暗箭"])
+    instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "按鍵")
     instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "暗箭")
-    // 暗箭 = max(0 + 1, 1 + 1) = 2 → 首選；按鍵（1）次之；未學習的案件最後。
+    // 按鍵兩次仍排在暗箭一次之前。兩者都比未學過的案件優先。
+    #expect(values(instance, Self.anJian) == ["按鍵", "暗箭", "案件"])
+    instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "暗箭")
+    instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "暗箭")
     #expect(values(instance, Self.anJian) == ["暗箭", "按鍵", "案件"])
     let grams = instance.unigramsFor(keyArray: Self.anJian)
+    #expect(grams.map { $0.selection?.count } == [3, 2, nil])
     #expect(grams[0].probability > grams[1].probability)
     #expect(grams[1].probability > -4.624) // 學過者都高於原本的最高分。
   }
@@ -98,6 +103,7 @@ struct LMChinesePhraseLearningTests {
     instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "按鍵")
     instance.setOptions { $0.currentAppScope = "com.example.b" }
     #expect(values(instance, Self.anJian).first == "按鍵") // B 沒有紀錄 → 用全域。
+    instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "案件")
     instance.memorizeChinesePhraseSelection(keyArray: Self.anJian, value: "案件")
     #expect(values(instance, Self.anJian).first == "案件")
     instance.setOptions { $0.currentAppScope = "com.example.a" }

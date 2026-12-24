@@ -60,14 +60,15 @@ extension InputHandlerProtocol {
     currentLM.memorizeEnglishWordUsage(key: text.lowercased(), typedForm: text)
   }
 
-  /// 手動選字的 (讀音, 字詞) 比對鍵。
-  func manualPhraseSelectionKey(keyArray: [String], value: String) -> String {
-    keyArray.joined(separator: "-") + "\t" + value
-  }
-
-  /// 記下一次手動選字（候選窗、替代文字列、自動完成帶入），供遞交時判斷是否計入長期學習。
-  func noteManualPhraseSelection(keyArray: [String], value: String) {
-    manuallySelectedPhraseKeys.insert(manualPhraseSelectionKey(keyArray: keyArray, value: value))
+  /// 以節點識別碼記下手選的候選，讓同音同字的不同位置各自計次。
+  /// 在詞前插入或刪除讀音時，存留的節點會隨幅節移動，識別碼不變。
+  func noteManualPhraseSelection(keyArray: [String], value: String, at keyOffset: Int) {
+    guard LMAssembly.LMInstantiator.isLearnableChinesePhrase(keyArray: keyArray, value: value),
+          assembler.segments.indices.contains(keyOffset),
+          let node = assembler.segments[keyOffset][keyArray.count],
+          node.isExplicitlyOverridden, let pair = node.currentPair,
+          pair.keyArray == keyArray, pair.value == value else { return }
+    manuallySelectedPhraseKeys[node.id] = pair
   }
 
   /// 走訪組字器內全部節點，把中文字詞記入長期選字學習（遞交前呼叫；放棄時不呼叫）：
@@ -75,24 +76,24 @@ extension InputHandlerProtocol {
   /// 手動套用替代文字列與帶入自動完成，經 `manuallySelectedPhraseKeys` 記錄；Tab 輪替與打字時
   /// 自動重新套用記住的解讀不算。
   func memorizeCommittedChineseSegments() {
+    var keyOffset = 0
     for gramInPath in assembler.assembledSentence {
-      memorizeChineseGramIfLearnable(gramInPath)
+      memorizeChineseGramIfLearnable(gramInPath, at: keyOffset)
+      keyOffset += gramInPath.segLength
     }
   }
 
-  /// 單一節點的中文長期學習；溢出遞交時由 `commitOverflownComposition` 逐節點呼叫。
-  /// 節點須同時是 `isExplicit` 且其 (讀音, 字詞) 在 `manuallySelectedPhraseKeys` 內才算手動選字
-  /// （候選窗選字、替代文字列、自動完成帶入）；Homa 的 Tab 輪替也會把節點標為 explicit，
-  /// 所以不能單看 `isExplicit`。非手動選字者只更新已學過字詞的使用時間。
+  /// 溢出遞交每次處理最前面的節點，故預設起點為零。
+  /// Tab 輪替也會標記 `isExplicit`，需再確認該節點遞交的字詞正是先前手選的候選。
   /// 開關、磁帶與逐字選字模式的守門在 `LMInstantiator` 端處理。
-  func memorizeChineseGramIfLearnable(_ gramInPath: Homa.GramInPath) {
+  func memorizeChineseGramIfLearnable(_ gramInPath: Homa.GramInPath, at keyOffset: Int = 0) {
     guard !isLearningSuppressedForCurrentClient, currentTypingMethod == .vChewingFactory else { return }
     let keyArray = gramInPath.keyArray
     let value = gramInPath.value
     guard LMAssembly.LMInstantiator.isLearnableChinesePhrase(keyArray: keyArray, value: value) else { return }
-    let isManualSelection = gramInPath.isExplicit
-      && manuallySelectedPhraseKeys.contains(manualPhraseSelectionKey(keyArray: keyArray, value: value))
-    if isManualSelection {
+    if gramInPath.isExplicit, assembler.segments.indices.contains(keyOffset),
+       let node = assembler.segments[keyOffset][gramInPath.segLength],
+       manuallySelectedPhraseKeys.removeValue(forKey: node.id) == gramInPath.asCandidatePair {
       currentLM.memorizeChinesePhraseSelection(keyArray: keyArray, value: value)
     } else {
       currentLM.touchChinesePhraseUsage(keyArray: keyArray, value: value)

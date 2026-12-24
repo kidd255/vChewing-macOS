@@ -53,6 +53,26 @@ extension UserLearningDatabase {
         halve.bind(1, now)
         halve.bind(2, policy.idleSecondsBeforeHalving)
         try halve.run()
+        if table == "chinese_phrase_usage" {
+          // 每個範圍先取前 N 列，再保留這些詞的所有讀音。零次的列不參與候選排序。
+          let prune = try connection.prepare(
+            """
+            WITH ranked AS (
+              SELECT rowid, scope, value, ROW_NUMBER() OVER (
+                PARTITION BY scope ORDER BY user_count DESC, update_time DESC, rowid
+              ) AS rank_in_scope
+              FROM chinese_phrase_usage
+            ), words AS (
+              SELECT rowid, MIN(rank_in_scope) OVER (PARTITION BY scope, value) AS best_rank
+              FROM ranked
+            )
+            DELETE FROM chinese_phrase_usage WHERE rowid IN (SELECT rowid FROM words WHERE best_rank > ?1);
+            """
+          )
+          prune.bind(1, policy.keepTopPerScope)
+          try prune.run()
+          continue
+        }
         // 2. 減至 0 者刪除。
         let delete = try connection.prepare("DELETE FROM \(table) WHERE \(countColumn) <= 0;")
         try delete.run()

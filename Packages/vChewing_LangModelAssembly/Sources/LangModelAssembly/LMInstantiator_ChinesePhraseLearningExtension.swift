@@ -39,7 +39,7 @@ extension LMAssembly.LMInstantiator {
     return value != keyArray.joined()
   }
 
-  /// 記錄一次手動選字（全域＋目前 app 範圍）：次數設為 `max(自身＋1, 同讀音其他最高＋1)`。
+  /// 記錄一次手動選字。全域與目前 app 各自把選定讀音與字詞的次數加一。
   public func memorizeChinesePhraseSelection(keyArray: [String], value: String) {
     guard isChinesePhraseLearningActive, let db = Self.learningDB else { return }
     guard Self.isLearnableChinesePhrase(keyArray: keyArray, value: value) else { return }
@@ -192,14 +192,17 @@ extension LMAssembly.LMInstantiator {
         return presentPairs.contains(key) && rankedPairs.insert(key).inserted
       }
     guard !ranked.isEmpty, let top = grams.lazy.map(\.probability).max() else { return }
-    var liftedScores: [String: Double] = [:]
+    var liftedScores: [String: (score: Double, count: Int)] = [:]
     for (rank, entry) in ranked.enumerated() {
-      liftedScores[pairKey(entry.keyArray, entry.usage.value)] =
-        top + Self.chinesePhraseLearningScoreStep * Double(ranked.count - rank)
+      let score = top + Self.chinesePhraseLearningScoreStep * Double(ranked.count - rank)
+      liftedScores[pairKey(entry.keyArray, entry.usage.value)] = (score, entry.usage.userCount)
     }
     grams = grams.map { gram in
       guard let lifted = liftedScores[pairKey(gram.keyArray, gram.current)] else { return gram }
-      return Homa.Gram(keyArray: gram.keyArray, value: gram.current, score: lifted)
+      return Homa.Gram(
+        keyArray: gram.keyArray, current: gram.current, probability: lifted.score,
+        selection: .init(count: lifted.count, segmentScore: top)
+      )
     }
   }
 }

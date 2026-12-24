@@ -163,6 +163,16 @@ extension LMAssembly.LMInstantiator {
   /// 此處比照 `MainAssembly4Darwin` 的 `Bundle.currentSPM` 模式逐一嘗試
   /// 候選位置，涵蓋 .app 執行、SPM 建置目錄與單元測試等情境。
   static func englishWordsResourceURL() -> URL? {
+    bundledResource(name: "EnglishWordFrequencies", ext: "txt")
+  }
+
+  /// 外部詞庫與英文詞頻表由同一個 SwiftPM 資源目錄供應。
+  public static func externalLexiconBundledURL(fileName: String) -> URL? {
+    bundledResource(name: (fileName as NSString).deletingPathExtension, ext: (fileName as NSString).pathExtension)
+  }
+
+  private static func bundledResource(name: String, ext: String) -> URL? {
+    #if canImport(Darwin)
     let bundleName = "LangModelAssembly_LangModelAssembly"
     let candidates: [URL?] = [
       // .app → Contents/Resources/（標準 macOS bundle 資源位置）。
@@ -179,37 +189,15 @@ extension LMAssembly.LMInstantiator {
     for candidate in candidates {
       guard let bundleURL = candidate?.appendingPathComponent(bundleName + ".bundle"),
             let bundle = Bundle(url: bundleURL),
-            let resourceURL = bundle.url(forResource: "EnglishWordFrequencies", withExtension: "txt")
+            let resourceURL = bundle.url(forResource: name, withExtension: ext)
       else { continue }
       return resourceURL
     }
     return nil
-  }
-
-  /// 解析 App 內建外部詞庫的位置。候選路徑與 `englishWordsResourceURL()` 相同，
-  /// 同樣刻意不使用 `Bundle.module`（理由見上方註解）。
-  public static func externalLexiconBundledURL(fileName: String) -> URL? {
-    let bundleName = "LangModelAssembly_LangModelAssembly"
-    let resourceName = (fileName as NSString).deletingPathExtension
-    let resourceExtension = (fileName as NSString).pathExtension
-    let candidates: [URL?] = [
-      Bundle.main.resourceURL,
-      Bundle(for: _LMABundleFinder.self).resourceURL,
-      Bundle.main.bundleURL,
-      Bundle(for: _LMABundleFinder.self).bundleURL,
-      Bundle.main.bundleURL.deletingLastPathComponent(),
-      Bundle(for: _LMABundleFinder.self).bundleURL.deletingLastPathComponent(),
-    ]
-    for candidate in candidates {
-      guard let bundleURL = candidate?.appendingPathComponent(bundleName + ".bundle"),
-            let bundle = Bundle(url: bundleURL),
-            let resourceURL = bundle.url(
-              forResource: resourceName, withExtension: resourceExtension
-            )
-      else { continue }
-      return resourceURL
-    }
-    return nil
+    #else
+    // Windows 與 Linux 上的 SwiftPM 產生 .resources 目錄。
+    return Bundle.module.url(forResource: name, withExtension: ext)
+    #endif
   }
 
   /// 執行期英文資料世代計數器：每次註冊執行期 gram 時遞增，

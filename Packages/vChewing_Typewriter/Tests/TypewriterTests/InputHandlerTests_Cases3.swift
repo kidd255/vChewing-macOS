@@ -88,8 +88,8 @@ extension InputHandlerTests {
     // 咱們先用 revolveCandidate 的功能將該節點換成別的雙字候選詞。
     let candidateStateTemporary1 = testHandler.generateStateOfCandidates()
     let candidatesAssumed = candidateStateTemporary1.candidates.prefix(4).map(\.value)
-    #expect(Array(candidatesAssumed) == ["流易", "留意", "流溢", "流議"])
-    // 第三個候選字詞是「流溢」，咱們用這個做實驗。於是讓 revolver API 往正極方向輪兩下。
+    // 選字窗優先顯示與「流易」同前綴的字詞。就地輪替仍沿用原次序。
+    #expect(Array(candidatesAssumed) == ["流易", "流溢", "流議", "留意"])
     #expect(testHandler.revolveCandidate(reverseOrder: false))
     #expect(testHandler.revolveCandidate(reverseOrder: false))
     // Revolver 輪轉完畢。這個過程不會影響 POM。開始確認當前候選字詞是「流溢」。
